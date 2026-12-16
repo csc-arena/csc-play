@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#214c3b">
+  <meta name="description" content="Play a word game against the CSC engines.">
+  <title>CSC Play</title>
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/icon-192.png">
+  <link rel="manifest" href="/manifest.json" crossorigin="use-credentials">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="shell topbar">
+      <div class="brand">
+        <img src="/icons/icon.svg" width="44" height="44" alt="">
+        <h1>CSC Play</h1>
+        <span class="rules">CSW24 <span aria-hidden="true">/</span> WESPA</span>
+      </div>
+      <nav class="top-actions" aria-label="Game controls">
+        <button id="recent-open" type="button">Recent games</button>
+        <button id="new-open" class="primary" type="button">New Game</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="intro">
+      <p class="eyebrow">CSC ENGINE CLUBROOM</p>
+      <h2>Human vs. engine</h2>
+      <p>Choose an opponent, then make your move.</p>
+    </section>
+
+    <p id="notice" class="notice" role="alert" hidden></p>
+    <section id="game-over" class="end-banner" aria-labelledby="result-title" hidden>
+      <div><h3 id="result-title"></h3><p id="result-summary"></p></div>
+      <button id="play-again" class="primary" type="button">Play Again</button>
+    </section>
+
+    <div class="workspace">
+      <section class="panel scoreboard" aria-labelledby="score-title">
+        <div class="section-heading">
+          <h3 id="score-title">Scoreboard</h3>
+          <span id="turn-status" class="turn" role="status">Ready to play</span>
+        </div>
+        <div class="players">
+          <div class="player" id="human-player"><span>You</span><strong id="human-score">—</strong></div>
+          <div class="player" id="engine-player"><span id="opponent-name">Engine</span><strong id="engine-score">—</strong></div>
+        </div>
+        <div class="facts"><span><strong id="bag-count">—</strong> in bag</span><span><strong id="scoreless-count">—</strong> scoreless turns</span></div>
+      </section>
+
+      <section class="panel board-panel" aria-labelledby="board-title">
+        <div class="section-heading board-heading">
+          <h3 id="board-title">Game board</h3>
+          <div class="legend" aria-label="Premium squares">
+            <span class="premium-tw" title="Triple word">TW</span><span class="premium-dw" title="Double word">DW</span>
+            <span class="premium-tl" title="Triple letter">TL</span><span class="premium-dl" title="Double letter">DL</span>
+          </div>
+        </div>
+        <div class="board-frame"><div id="board" class="board" role="group" aria-label="15 by 15 game board"></div></div>
+
+        <div id="rack-area" class="rack-area">
+          <div class="section-heading">
+            <h3 id="rack-title">Your rack</h3>
+            <p id="rack-help">Start a game to draw your tiles.</p>
+          </div>
+          <div id="rack" class="rack" role="group" aria-labelledby="rack-title"></div>
+          <div class="play-row">
+            <button id="play" class="primary" type="button" disabled>Play</button>
+            <p id="preview" role="status">Select a tile, then choose a board square.</p>
+          </div>
+          <div class="action-row" aria-label="Turn actions">
+            <button id="recall" type="button" disabled>Recall</button>
+            <button id="shuffle" type="button" disabled>Shuffle</button>
+            <button id="exchange" type="button" aria-pressed="false" disabled>Exchange</button>
+            <button id="confirm-exchange" class="primary" type="button" hidden>Confirm exchange</button>
+            <button id="pass" type="button" disabled>Pass</button>
+            <button id="hint" type="button" disabled>Hint</button>
+            <button id="resign" class="quiet danger" type="button" disabled>Resign</button>
+          </div>
+        </div>
+      </section>
+
+      <div class="inspectors">
+        <section class="panel" aria-labelledby="history-title">
+          <div class="section-heading">
+            <h3 id="history-title">Move history</h3>
+            <span id="history-count" class="muted"></span>
+          </div>
+          <p id="history-empty" class="muted empty">No moves yet.</p>
+          <ol id="history" class="history" reversed aria-label="Moves, newest first"></ol>
+        </section>
+        <section class="panel" aria-labelledby="unseen-title">
+          <div class="section-heading"><h3 id="unseen-title">Unseen tiles</h3><span id="unseen-total" class="muted"></span></div>
+          <p class="muted tracker-note">Tiles in the bag and on the opponent’s rack.</p>
+          <div id="tracker" class="tracker"></div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="shell footer">
+    <span>CSC Play <span aria-hidden="true">·</span> CSW24 / WESPA</span>
+    <a href="https://cognition.beta.devinenterprise.com/sessions/7cb3280b5464463fa78301e4f28b2a95" target="_blank" rel="noopener">Request changes</a>
+  </footer>
+
+  <dialog id="new-dialog" aria-labelledby="new-title">
+    <form id="new-form">
+      <div class="dialog-heading">
+        <div><p class="eyebrow">MATCH SETUP</p><h2 id="new-title">New Game</h2></div>
+        <button class="close quiet" type="button" data-close="new-dialog" aria-label="Close game setup">×</button>
+      </div>
+      <label for="opponent">Opponent</label>
+      <select id="opponent" required><option value="">Loading opponents…</option></select>
+      <fieldset>
+        <legend>First turn</legend>
+        <div class="choices">
+          <label><input type="radio" name="first" value="true" checked> You</label>
+          <label><input type="radio" name="first" value="false"> Engine</label>
+          <label><input type="radio" name="first" value="random"> Random</label>
+        </div>
+      </fieldset>
+      <p id="new-status" class="dialog-status" role="status"></p>
+      <button id="start" class="primary" type="submit" disabled>Start Game</button>
+    </form>
+  </dialog>
+
+  <dialog id="recent-dialog" aria-labelledby="recent-title">
+    <div class="dialog-heading">
+      <div><p class="eyebrow">GAME LOG</p><h2 id="recent-title">Recent games</h2></div>
+      <button class="close quiet" type="button" data-close="recent-dialog" aria-label="Close recent games">×</button>
+    </div>
+    <p id="recent-status" class="dialog-status" role="status"></p>
+    <ul id="recent-list" class="recent-list"></ul>
+  </dialog>
+
+  <dialog id="blank-dialog" aria-labelledby="blank-title">
+    <div class="dialog-heading">
+      <div><p class="eyebrow">BLANK TILE</p><h2 id="blank-title">Choose a letter</h2></div>
+      <button class="close quiet" type="button" data-close="blank-dialog" aria-label="Cancel blank placement">×</button>
+    </div>
+    <p class="muted">A blank is worth 0 points.</p>
+    <div id="blank-letters" class="blank-letters"></div>
+  </dialog>
+
+  <dialog id="resign-dialog" aria-labelledby="resign-title">
+    <div class="dialog-heading">
+      <h2 id="resign-title">Resign this game?</h2>
+      <button class="close quiet" type="button" data-close="resign-dialog" aria-label="Cancel resignation">×</button>
+    </div>
+    <p class="muted">The engine will win, and you can start a new game anytime.</p>
+    <div class="dialog-actions">
+      <button type="button" data-close="resign-dialog">Keep playing</button>
+      <button id="confirm-resign" class="primary" type="button">Resign</button>
+    </div>
+  </dialog>
+</body>
+</html>

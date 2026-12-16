@@ -1,0 +1,238 @@
+import random
+import re
+from collections import Counter
+from dataclasses import dataclass
+from functools import lru_cache
+from typing import NamedTuple
+
+SIZE = 15
+CENTER = (7, 7)
+LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ?"
+TILES = "AAAAAAAAABBCCDDDDEEEEEEEEEEEEFFGGGHHIIIIIIIIIJKLLLLMMNNNNNNOOOOOOOOPPQRRRRRRSSSSTTTTTTUUUUVVWWXYYZ??"
+POINTS = dict(zip(LETTERS, (1, 3, 3, 2, 1, 4, 2, 4, 1, 8, 5, 1, 3, 1, 1, 3, 10, 1, 1, 1, 1, 4, 4, 8, 4, 10, 0)))
+PREMIUMS = (
+    "T..d...T...d..T", ".D...t...t...D.", "..D...d.d...D..", "d..D...d...D..d",
+    "....D.....D....", ".t...t...t...t.", "..d...d.d...d..", "T..d...D...d..T",
+    "..d...d.d...d..", ".t...t...t...t.", "....D.....D....", "d..D...d...D..d",
+    "..D...d.d...D..", ".D...t...t...D.", "T..d...T...d..T",
+)
+EMPTY = ("." * SIZE,) * SIZE
+
+
+class IllegalMove(ValueError):
+    pass
+
+
+class Placement(NamedTuple):
+    row: int
+    col: int
+    letter: str
+
+    def record(self):
+        cell = {"row": self.row, "col": self.col, "tile": rack_tile(self.letter)}
+        if self.letter.islower():
+            cell["assigned"] = self.letter.upper()
+        return cell
+
+
+@dataclass(frozen=True)
+class Move:
+    type: str
+    placements: tuple[Placement, ...] = ()
+    tiles: str = ""
+
+
+@dataclass(frozen=True)
+class Play:
+    board: list[str]
+    leave: str
+    score: int
+    words: list[str]
+
+
+@lru_cache(maxsize=4)
+def load_words(path):
+    with open(path, encoding="ascii") as source:
+        words = frozenset(word for word in source.read().split() if re.fullmatch("[A-Z]{2,15}", word))
+    if not words:
+        raise ValueError("The word list is empty")
+    return words
+
+
+def rack_tile(letter):
+    return "?" if letter.islower() else letter
+
+
+def points(tiles):
+    return sum(POINTS[rack_tile(letter)] for letter in tiles)
+
+
+def inside(row, col):
+    return 0 <= row < SIZE and 0 <= col < SIZE
+
+
+def remove_tiles(rack, tiles):
+    available, used = Counter(rack), Counter(tiles)
+    if used - available:
+        raise IllegalMove("Move uses tiles not on the rack")
+    return "".join(sorted((available - used).elements()))
+
+
+def word_line(board, row, col, dr, dc):
+    def occupied(r, c):
+        return inside(r, c) and board[r][c] != "."
+
+    while occupied(row - dr, col - dc):
+        row, col = row - dr, col - dc
+    cells = []
+    while occupied(row, col):
+        cells.append((row, col))
+        row, col = row + dr, col + dc
+    return cells
+
+
+def score_placement(board, rack, placements, words):
+    if not 1 <= len(placements) <= 7:
+        raise IllegalMove("Place between one and seven tiles")
+    new = {}
+    result = [list(row) for row in board]
+    for row, col, letter in placements:
+        if not inside(row, col):
+            raise IllegalMove("Placement leaves the board")
+        if not re.fullmatch("[A-Za-z]", letter):
+            raise IllegalMove("Invalid placement tile")
+        if result[row][col] != ".":
+            raise IllegalMove("Each placement must use a distinct, empty square")
+        new[row, col] = result[row][col] = letter
+
+    rows, cols = {r for r, c in new}, {c for r, c in new}
+    if len(rows) > 1 and len(cols) > 1:
+        raise IllegalMove("Place all tiles in one row or column")
+    row, col = min(new)
+    dr, dc = (0, 1) if len(rows) == 1 else (1, 0)
+    main = word_line(result, row, col, dr, dc)
+    if not new.keys() <= set(main):
+        raise IllegalMove("Placement cannot leave a gap")
+    lines = [main, *(word_line(result, r, c, dc, dr) for r, c in sorted(new))]
+    lines = [line for line in lines if len(line) >= 2]
+    if not lines:
+        raise IllegalMove("A play must form a word of at least two letters")
+    if tuple(board) == EMPTY:
+        if CENTER not in new:
+            raise IllegalMove("The first play must cover the center")
+    elif not any(cell not in new for line in lines for cell in line):
+        raise IllegalMove("Placement must connect to an existing word")
+
+    leave = remove_tiles(rack, map(rack_tile, new.values()))
+    formed = []
+    score = 50 if len(new) == 7 else 0
+    for line in lines:
+        word = "".join(result[r][c] for r, c in line).upper()
+        if word not in words:
+            raise IllegalMove(f"{word} is not in the dictionary")
+        formed.append(word)
+        subtotal, multiplier = 0, 1
+        for r, c in line:
+            premium = PREMIUMS[r][c] if (r, c) in new else "."
+            subtotal += points(result[r][c]) * {"d": 2, "t": 3}.get(premium, 1)
+            multiplier *= {"D": 2, "T": 3}.get(premium, 1)
+        score += subtotal * multiplier
+    return Play(["".join(row) for row in result], leave, score, formed)
+
+
+class Game:
+    def __init__(self, seed, human_goes_first):
+        bag = list(TILES)
+        random.Random(seed).shuffle(bag)
+        self.seed = seed
+        self.human_seat = 0 if human_goes_first else 1
+        self.bag = "".join(bag)
+        self.racks = [self.draw(7), self.draw(7)]
+        self.board = list(EMPTY)
+        self.scores = [0, 0]
+        self.scoreless_turns = 0
+        self.history = []
+        self.status = "active"
+        self.reason = None
+        self.winner = None
+
+    @classmethod
+    def restore(cls, state):
+        game = cls.__new__(cls)
+        vars(game).update(state)
+        return game
+
+    @property
+    def seat(self):
+        return len(self.history) % 2
+
+    def player(self, seat):
+        return "human" if seat == self.human_seat else "engine"
+
+    def draw(self, count):
+        drawn, self.bag = self.bag[:count], self.bag[count:]
+        return "".join(sorted(drawn))
+
+    def unseen(self, seat):
+        return "".join(sorted(self.bag + self.racks[1 - seat]))
+
+    def preview(self, placements, words):
+        return score_placement(self.board, self.racks[self.seat], placements, words)
+
+    def exchange_leave(self, tiles):
+        if len(self.bag) < 7:
+            raise IllegalMove("Exchange requires at least seven tiles in the bag")
+        if not re.fullmatch(r"[A-Z?]{1,7}", tiles):
+            raise IllegalMove("Exchange requires between one and seven rack tiles")
+        return remove_tiles(self.racks[self.seat], tiles)
+
+    def apply(self, move, words):
+        if self.status != "active":
+            raise IllegalMove("Game already ended")
+        seat = self.seat
+        score, formed, cells = 0, [], []
+        record = {"player": self.player(seat), "type": move.type, "turn": len(self.history) + 1}
+        if move.type == "play":
+            play = self.preview(move.placements, words)
+            self.board, score, formed = play.board, play.score, play.words
+            self.racks[seat] = "".join(sorted(play.leave + self.draw(7 - len(play.leave))))
+            self.scoreless_turns = 0
+            cells = [cell.record() for cell in sorted(move.placements)]
+        elif move.type == "exchange":
+            leave = self.exchange_leave(move.tiles)
+            self.racks[seat] = "".join(sorted(leave + self.draw(len(move.tiles))))
+            bag = list(self.bag + move.tiles)
+            random.Random(f"{self.seed}:{record['turn']}").shuffle(bag)
+            self.bag = "".join(bag)
+            record["exchange_count"] = len(move.tiles)
+            if seat == self.human_seat:
+                record["tiles"] = move.tiles
+            self.scoreless_turns += 1
+        elif move.type == "pass":
+            self.scoreless_turns += 1
+        else:
+            raise IllegalMove("Unknown move type")
+
+        self.scores[seat] += score
+        adjustments = [0, 0]
+        if move.type == "play" and not self.bag and not self.racks[seat]:
+            self.reason = "played_out"
+            adjustments[seat] = points(self.racks[1 - seat])
+            adjustments[1 - seat] = -adjustments[seat]
+        elif self.scoreless_turns == 6:
+            self.reason = "six_scoreless_turns"
+            adjustments = [-points(rack) for rack in self.racks]
+        if self.reason:
+            self.status = "finished"
+            self.scores = [score + delta for score, delta in zip(self.scores, adjustments)]
+            if self.scores[0] != self.scores[1]:
+                self.winner = self.player(int(self.scores[1] > self.scores[0]))
+            record["adjustments"] = {self.player(i): delta for i, delta in enumerate(adjustments)}
+        record.update(score=score, words=formed, placements=cells)
+        self.history.append(record)
+        return record
+
+    def resign(self):
+        if self.status != "active":
+            raise IllegalMove("Game already ended")
+        self.status, self.reason, self.winner = "resigned", "resignation", "engine"

@@ -1,0 +1,96 @@
+import unittest
+from collections import Counter
+
+from csc_play.referee import EMPTY, TILES, Game, IllegalMove, Move, Placement, score_placement
+
+
+def play(row, col, letters):
+    return Move("play", tuple(Placement(row, col + i, tile) for i, tile in enumerate(letters)))
+
+
+class RefereeTests(unittest.TestCase):
+    def test_initial_tiles_and_seed(self):
+        game = Game(24, False)
+        self.assertEqual(len(game.bag), 86)
+        self.assertEqual([len(rack) for rack in game.racks], [7, 7])
+        self.assertEqual(Counter(game.bag + "".join(game.racks)), Counter(TILES))
+        self.assertEqual(vars(game), vars(Game(24, False)))
+        self.assertEqual(game.player(game.seat), "engine")
+
+    def test_go_out_transfers_opponent_rack_value(self):
+        game = Game(24, False)
+        game.bag, game.racks = "", ["AT", "?Q"]
+        game.scores = [60, 85]
+        turn = game.apply(play(7, 7, "AT"), {"AT"})
+        self.assertEqual(turn["score"], 4)
+        self.assertEqual(turn["adjustments"], {"engine": 10, "human": -10})
+        self.assertEqual(game.scores, [74, 75])
+        self.assertEqual((game.status, game.reason, game.winner), ("finished", "played_out", "human"))
+
+    def test_six_scoreless_turns_deduct_both_racks(self):
+        game = Game(24, True)
+        game.racks, game.scores = ["QA", "Z?"], [20, 20]
+        for _ in range(5):
+            game.apply(Move("pass"), set())
+        self.assertEqual(game.status, "active")
+        move = game.apply(Move("pass"), set())
+        self.assertEqual(game.scoreless_turns, 6)
+        self.assertEqual(game.scores, [9, 10])
+        self.assertEqual(move["adjustments"], {"human": -11, "engine": -10})
+        self.assertEqual(game.reason, "six_scoreless_turns")
+
+    def test_zero_point_blank_play_resets_scoreless_turns(self):
+        game = Game(24, True)
+        game.racks[0] = "??ABCDE"
+        game.scoreless_turns = 5
+        move = game.apply(play(7, 7, "at"), {"AT"})
+        self.assertEqual(move["score"], 0)
+        self.assertEqual(game.board[7][7:9], "at")
+        self.assertEqual(move["placements"][0], {"row": 7, "col": 7, "tile": "?", "assigned": "A"})
+        self.assertEqual((game.scoreless_turns, game.status), (0, "active"))
+
+    def test_exchange_requires_seven_tiles_in_bag(self):
+        game = Game(24, True)
+        game.bag, game.racks[0] = "BBBBBB", "AA"
+        with self.assertRaisesRegex(IllegalMove, "at least seven"):
+            game.apply(Move("exchange", tiles="A"), set())
+        self.assertEqual((game.bag, game.racks[0], game.history), ("BBBBBB", "AA", []))
+        game.bag += "B"
+        move = game.apply(Move("exchange", tiles="A"), set())
+        self.assertEqual(move["exchange_count"], 1)
+        self.assertEqual((len(game.bag), game.racks[0], game.scoreless_turns), (7, "AB", 1))
+        self.assertEqual(Counter(game.bag), Counter("ABBBBBB"))
+
+    def test_crosswords_get_premiums_and_must_be_valid(self):
+        board = list(EMPTY)
+        board[6] = ".......AI......"
+        placements = play(7, 7, "AT").placements
+        result = score_placement(board, "AT", placements, {"AT", "AA", "IT"})
+        self.assertEqual((result.score, result.words, result.leave), (10, ["AT", "AA", "IT"], ""))
+        with self.assertRaisesRegex(IllegalMove, "IT is not in the dictionary"):
+            score_placement(board, "AT", placements, {"AT", "AA"})
+
+    def test_single_tile_forms_a_vertical_word_using_an_existing_blank(self):
+        board = list(EMPTY)
+        board[7] = ".......a......."
+        result = score_placement(board, "T", (Placement(8, 7, "T"),), {"AT"})
+        self.assertEqual((result.score, result.words), (1, ["AT"]))
+
+    def test_seven_new_tiles_score_50_point_bonus(self):
+        result = score_placement(EMPTY, "EXAMPLE", play(7, 4, "EXAMPLE").placements, {"EXAMPLE"})
+        self.assertEqual((result.score, result.leave), (86, ""))
+
+    def test_invalid_placement_does_not_change_board(self):
+        game = Game(24, True)
+        game.racks[0] = "AA"
+        examples = [
+            (Move("play"), "one and seven"),
+            (play(0, 0, "AA"), "cover the center"),
+            (Move("play", (Placement(7, 7, "A"), Placement(7, 9, "A"))), "leave a gap"),
+            (Move("play", (Placement(7, 7, "A"), Placement(7, 7, "A"))), "distinct"),
+            (play(7, 7, "AT"), "not on the rack"),
+        ]
+        for move, message in examples:
+            with self.subTest(move=move), self.assertRaisesRegex(IllegalMove, message):
+                game.apply(move, {"AA", "AT"})
+        self.assertEqual((game.board, game.racks[0], game.history), (list(EMPTY), "AA", []))
