@@ -25,7 +25,7 @@ button, select {
   border-radius: 7px; color: var(--ink); background: var(--paper);
 }
 button { font-weight: 650; cursor: pointer; }
-button:hover:not(:disabled), button[aria-pressed="true"] { background: var(--wash); }
+button:not(.board-cell):hover:not(:disabled), button[aria-pressed="true"] { background: var(--wash); }
 button:disabled { opacity: .54; cursor: default; }
 button.primary { background: var(--forest); border-color: var(--forest); color: #fff; }
 button.primary:hover:not(:disabled) { background: var(--forest-deep); }
@@ -90,6 +90,7 @@ button.danger { color: #82402e; }
   background: #f8faf5; color: #4a5d50; font: 650 clamp(7px, 1.85cqw, 13px)/1 var(--mono);
 }
 .board-cell:is(:hover, :focus-visible) { z-index: 1; }
+.board-cell:hover:not([aria-disabled="true"]) { outline: 1px solid #567c64; outline-offset: -1px; }
 .board-cell[aria-disabled="true"] { cursor: default; }
 .board-cell.drag-target { outline: 2px solid #26744f; outline-offset: -2px; }
 .premium-tw { background: #edbdb7; color: #672d27; }
@@ -106,8 +107,10 @@ button.danger { color: #82402e; }
 }
 .board-cell.blank .tile-letter { font-style: italic; }
 .board-cell.fresh { background: #cde6d1; box-shadow: inset 0 0 0 2px #4c815e; }
+.board-cell.human-fresh { background: #f5e6bd; box-shadow: inset 0 0 0 2px #9a753c; }
 .board-cell.pending { background: #fff3d7; box-shadow: inset 0 0 0 2px #986d2f; }
 .board-cell.hinted { background: #deedf6; box-shadow: inset 0 0 0 2px #2f6f8b; }
+.board-cell[draggable="true"] { touch-action: none; cursor: grab; }
 .tile-value { position: absolute; right: 8%; bottom: 5%; font-size: .45em; line-height: 1; }
 
 .rack-area { margin-top: 14px; }
@@ -142,6 +145,7 @@ button.rack-tile:disabled { opacity: .77; }
 .history-player { display: block; overflow-wrap: anywhere; font-weight: 650; font-size: .87rem; }
 .history-move { display: block; overflow-wrap: anywhere; }
 .history-score { align-self: center; color: var(--forest); font: 650 .88rem var(--mono); }
+.bingo { display: inline-block; padding: 1px 4px; border-radius: 3px; background: var(--wash); color: var(--forest); font-weight: 700; white-space: nowrap; }
 .tracker { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; margin-top: 8px; }
 .tracker span {
   display: flex; justify-content: space-between; gap: 1px; padding: 3px; border-radius: 3px;
@@ -178,6 +182,26 @@ dialog::backdrop { background: #152b2390; }
 .recent-list button { width: 100%; display: flex; align-items: center; justify-content: space-between; text-align: start; gap: 10px; }
 .recent-list small { flex: none; color: var(--muted); }
 
+@media (min-width: 781px) {
+  :root { --board-panel-width: clamp(430px, calc(100svh - 320px), 610px); }
+  .shell { width: min(calc(var(--board-panel-width) + 354px), calc(100% - 40px)); }
+  .topbar { min-height: 60px; }
+  .intro { margin: 11px 0 9px; }
+  .intro h2 { font-size: 28px; }
+  .workspace { grid-template-columns: minmax(0, var(--board-panel-width)) minmax(240px, 1fr); }
+  .board-panel { padding: 10px; }
+  .rack-area { margin-top: 7px; }
+  .rack { width: min(100%, 325px); margin: 5px 0; }
+  .play-row { margin-bottom: 4px; }
+}
+@media (min-width: 781px) and (max-height: 850px) {
+  :root { --board-panel-width: clamp(380px, calc(100svh - 355px), 610px); }
+  .intro { margin: 6px 0; }
+  .intro h2 { font-size: 24px; }
+  .intro p { display: none; }
+  .action-row button { min-height: 35px; padding-inline: 6px; font-size: .8rem; }
+  .footer { padding-block: 5px; }
+}
 @media (max-width: 780px) {
   .shell { width: min(590px, calc(100% - 22px)); }
   .workspace { grid-template-columns: minmax(0, 1fr); grid-template-areas: "score" "board" "details"; grid-template-rows: auto; gap: 9px; }
@@ -201,4 +225,9 @@ dialog::backdrop { background: #152b2390; }
   .player { padding: 6px 8px; }
   .player strong { font-size: 1.32rem; }
   .facts { margin-top: 6px; }
+  .action-row { flex-wrap: nowrap; gap: 3px; }
+  .action-row button { flex: 1 1 auto; min-height: 36px; padding-inline: 2px; font-size: .74rem; white-space: nowrap; }
+  .play-row { flex-wrap: nowrap; }
+  #confirm-exchange { flex: none; white-space: nowrap; padding-inline: 6px; font-size: .82rem; }
+  #preview { min-width: 0; }
 }

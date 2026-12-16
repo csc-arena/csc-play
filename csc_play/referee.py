@@ -48,6 +48,8 @@ class Play:
     leave: str
     score: int
     words: list[str]
+    coordinate: str
+    bingo: bool
 
 
 @lru_cache(maxsize=4)
@@ -137,7 +139,11 @@ def score_placement(board, rack, placements, words):
             subtotal += points(result[r][c]) * {"d": 2, "t": 3}.get(premium, 1)
             multiplier *= {"D": 2, "T": 3}.get(premium, 1)
         score += subtotal * multiplier
-    return Play(["".join(row) for row in result], leave, score, formed)
+    horizontal = len(rows) == 1 and len(main) >= 2
+    start_row, start_col = lines[0][0]
+    column, row_number = chr(65 + start_col), start_row + 1
+    coordinate = f"{row_number}{column}" if horizontal else f"{column}{row_number}"
+    return Play(["".join(row) for row in result], leave, score, formed, coordinate, len(new) == 7)
 
 
 class Game:
@@ -186,6 +192,23 @@ class Game:
             raise IllegalMove("Exchange requires between one and seven rack tiles")
         return remove_tiles(self.racks[self.seat], tiles)
 
+    def adjustment_entries(self, adjustments, turn):
+        return [{"type": "adjustment", "player": player, "turn": turn, "score": delta,
+                 "reason": self.reason, "words": [], "placements": []}
+                for player, delta in adjustments.items()]
+
+    def resignation_entry(self, turn):
+        return {"type": "resign", "player": "human", "turn": turn,
+                "score": 0, "words": [], "placements": []}
+
+    def history_entries(self):
+        if self.history and "adjustments" in self.history[-1]:
+            last = self.history[-1]
+            return self.history + self.adjustment_entries(last["adjustments"], last["turn"])
+        if self.status == "resigned" and (not self.history or self.history[-1]["type"] != "resign"):
+            return self.history + [self.resignation_entry(len(self.history) + 1)]
+        return self.history
+
     def apply(self, move, words):
         if self.status != "active":
             raise IllegalMove("Game already ended")
@@ -198,6 +221,7 @@ class Game:
             self.racks[seat] = "".join(sorted(play.leave + self.draw(7 - len(play.leave))))
             self.scoreless_turns = 0
             cells = [cell.record() for cell in sorted(move.placements)]
+            record.update(coordinate=play.coordinate, bingo=play.bingo)
         elif move.type == "exchange":
             leave = self.exchange_leave(move.tiles)
             self.racks[seat] = "".join(sorted(leave + self.draw(len(move.tiles))))
@@ -217,8 +241,7 @@ class Game:
         adjustments = [0, 0]
         if move.type == "play" and not self.bag and not self.racks[seat]:
             self.reason = "played_out"
-            adjustments[seat] = points(self.racks[1 - seat])
-            adjustments[1 - seat] = -adjustments[seat]
+            adjustments[seat] = 2 * points(self.racks[1 - seat])
         elif self.scoreless_turns == 6:
             self.reason = "six_scoreless_turns"
             adjustments = [-points(rack) for rack in self.racks]
@@ -227,12 +250,15 @@ class Game:
             self.scores = [score + delta for score, delta in zip(self.scores, adjustments)]
             if self.scores[0] != self.scores[1]:
                 self.winner = self.player(int(self.scores[1] > self.scores[0]))
-            record["adjustments"] = {self.player(i): delta for i, delta in enumerate(adjustments)}
         record.update(score=score, words=formed, placements=cells)
         self.history.append(record)
+        if self.reason:
+            self.history.extend(self.adjustment_entries(
+                {self.player(i): delta for i, delta in enumerate(adjustments)}, record["turn"]))
         return record
 
     def resign(self):
         if self.status != "active":
             raise IllegalMove("Game already ended")
         self.status, self.reason, self.winner = "resigned", "resignation", "engine"
+        self.history.append(self.resignation_entry(len(self.history) + 1))

@@ -71,13 +71,13 @@
           <div id="rack" class="rack" role="group" aria-labelledby="rack-title"></div>
           <div class="play-row">
             <button id="play" class="primary" type="button" disabled>Play</button>
+            <button id="confirm-exchange" class="primary" type="button" hidden>Confirm exchange</button>
             <p id="preview" role="status">Select a tile, then choose a board square.</p>
           </div>
           <div class="action-row" aria-label="Turn actions">
             <button id="recall" type="button" disabled>Recall</button>
             <button id="shuffle" type="button" disabled>Shuffle</button>
             <button id="exchange" type="button" aria-pressed="false" disabled>Exchange</button>
-            <button id="confirm-exchange" class="primary" type="button" hidden>Confirm exchange</button>
             <button id="pass" type="button" disabled>Pass</button>
             <button id="hint" type="button" disabled>Hint</button>
             <button id="resign" class="quiet danger" type="button" disabled>Resign</button>
@@ -145,6 +145,7 @@
     </div>
     <p class="muted">A blank is worth 0 points.</p>
     <div id="blank-letters" class="blank-letters"></div>
+    <div class="dialog-actions"><button id="remove-blank" type="button" hidden>Return blank to rack</button></div>
   </dialog>
 
   <dialog id="resign-dialog" aria-labelledby="resign-title">

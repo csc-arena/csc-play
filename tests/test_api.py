@@ -94,7 +94,8 @@ class ApiTests(unittest.TestCase):
                 payload = {"type": "play", "placements": move["placements"]}
                 code, preview = self.post(path + "/validate", payload)
                 self.assertEqual(code, 200)
-                self.assertEqual(preview, {"valid": True, "score": move["score"], "words": move["words"], "error": None})
+                self.assertEqual(preview, {"valid": True, "score": move["score"], "words": move["words"], "error": None,
+                                           "bingo": len(move["placements"]) == 7})
                 self.assertEqual(self.get(path), (200, game))
                 code, state = self.post(path + "/move", payload)
                 self.assertEqual(code, 200, state)
@@ -119,6 +120,8 @@ class ApiTests(unittest.TestCase):
         code, state = self.post(path + "/resign")
         self.assertEqual(code, 200)
         self.assertEqual((state["status"], state["winner"], state["current_player"]), ("resigned", "engine", None))
+        self.assertEqual(state["history"][-1]["type"], "resign")
+        self.assert_history_scores(state)
         self.assertEqual(self.post(path + "/move", {"type": "pass"})[0], 409)
 
     def test_invalid_inputs_and_move_leave_game_unchanged(self):
@@ -156,7 +159,58 @@ class ApiTests(unittest.TestCase):
         code, health = self.get("/api/health")
         self.assertEqual(code, 503)
         self.assertFalse(health["dictionary_ready"])
+        self.assertEqual(health["dictionary_error"], f"CSW24 word list not found at {self.root / 'csw24.txt'}")
+        self.assertEqual(self.get("/api/opponents")[1]["dictionary_error"], health["dictionary_error"])
         self.assertEqual(self.post("/api/games", {"opponent_id": "csc-fast"})[0], 503)
+
+    def assert_history_scores(self, state):
+        for player, score in state["scores"].items():
+            self.assertEqual(sum(move["score"] for move in state["history"] if move["player"] == player), score)
+
+    def test_stale_move_and_resignation_return_latest_state(self):
+        path, game = self.new()
+        move = {"type": "pass", "expected_turn": game["turn"]}
+        self.assertEqual(self.post(path + "/move", move)[0], 200)
+        latest = self.get(path)[1]
+        for action, body in (("move", move), ("resign", {"expected_turn": game["turn"]})):
+            code, conflict = self.post(path + "/" + action, body)
+            self.assertEqual(code, 409)
+            self.assertEqual(conflict["game"], latest)
+        self.assertEqual(self.post(path + "/move", {"type": "pass", "expected_turn": True})[0], 400)
+        self.assertEqual(self.post(path + "/resign", {"expected_turn": latest["turn"]})[0], 200)
+        code, conflict = self.post(path + "/resign", {"expected_turn": latest["turn"]})
+        self.assertEqual(code, 409)
+        self.assertEqual(conflict["game"], self.get(path)[1])
+
+    def test_winning_bingo_logs_adjustments_and_highlights_human_play(self):
+        path, initial = self.new()
+        saved = self.app.store.get(initial["id"])
+        saved.game.bag, saved.game.racks = "", ["?EELMPX", "Q"]
+        self.assertTrue(self.app.store.save(saved))
+        cells = [{"row": 7, "col": col, "tile": letter} if letter != "A" else
+                 {"row": 7, "col": col, "tile": "?", "assigned": "A"}
+                 for col, letter in enumerate("EXAMPLE", 4)]
+        self.assertTrue(self.post(path + "/validate", {"placements": cells})[1]["bingo"])
+        code, state = self.post(path + "/move", {"type": "play", "expected_turn": 1, "placements": cells})
+        self.assertEqual(code, 200, state)
+        self.assertEqual(state["last_move_player"], "human")
+        self.assertEqual(state["last_move"], cells)
+        self.assertEqual(state["history"][0]["coordinate"], "8E")
+        self.assertTrue(state["history"][0]["bingo"])
+        self.assertEqual([entry["score"] for entry in state["history"][-2:]], [20, 0])
+        self.assert_history_scores(state)
+
+    def test_six_scoreless_turns_log_both_rack_deductions(self):
+        path, initial = self.new()
+        saved = self.app.store.get(initial["id"])
+        saved.game.racks = ["Q", "Z"]
+        saved.game.scoreless_turns = 5
+        self.assertTrue(self.app.store.save(saved))
+        code, state = self.post(path + "/move", {"type": "pass", "expected_turn": 1})
+        self.assertEqual(code, 200, state)
+        self.assertEqual(state["reason"], "six_scoreless_turns")
+        self.assertEqual([entry["score"] for entry in state["history"]], [0, -10, -10])
+        self.assert_history_scores(state)
 
     def test_static_serving_confines_files_to_static_root(self):
         static = self.root / "static"

@@ -21,9 +21,10 @@ MAX_BODY = 16 * 1024
 
 
 class APIError(ValueError):
-    def __init__(self, status, message):
+    def __init__(self, status, message, **details):
         super().__init__(message)
         self.status = status
+        self.details = details
 
 
 def request_data(env):
@@ -99,14 +100,16 @@ def summary(saved):
 def state(saved):
     game = saved.game
     unseen = Counter(game.unseen(game.human_seat))
+    last = next((move for move in reversed(game.history) if move["type"] == "play"), None)
     return {
         **summary(saved),
         "board": game.board, "human_rack": game.racks[game.human_seat],
         "bag_count": len(game.bag), "opponent_rack_count": len(game.racks[1 - game.human_seat]),
         "unseen_tile_counts": {letter: unseen[letter] for letter in LETTERS},
         "human_goes_first": game.human_seat == 0,
-        "scoreless_turns": game.scoreless_turns, "history": game.history,
-        "last_move": game.history[-1]["placements"] if game.history else [],
+        "scoreless_turns": game.scoreless_turns, "history": game.history_entries(),
+        "last_move": last["placements"] if last else [],
+        "last_move_player": last["player"] if last else None,
     }
 
 
@@ -122,10 +125,13 @@ class PlayApp:
         self.engine_slots = BoundedSemaphore(2)
 
     def words(self):
+        if not self.word_list.is_file():
+            load_words.cache_clear()
+            raise APIError(503, f"CSW24 word list not found at {self.word_list}")
         try:
             return load_words(self.word_list)
         except (OSError, ValueError) as exc:
-            raise APIError(503, "The CSW24 word list is not ready") from exc
+            raise APIError(503, f"CSW24 word list is unreadable or invalid at {self.word_list}") from exc
 
     def opponent_list(self, words_ready):
         return [{"id": key, "name": engine.name, "available": words_ready and engine.available}
@@ -175,9 +181,17 @@ class PlayApp:
     def action(self, saved, action, env):
         game = saved.game
         if game.status != "active":
-            raise APIError(409, "Game already ended")
+            raise APIError(409, "Game already ended", game=state(saved))
         if game.seat != game.human_seat:
-            raise APIError(409, "It is not the human's turn")
+            raise APIError(409, "It is not the human's turn", game=state(saved))
+        if action in ("move", "resign"):
+            data = request_data(env) if action == "move" or env.get("CONTENT_LENGTH") not in (None, "", "0") else {}
+            if "expected_turn" in data:
+                turn = data["expected_turn"]
+                if type(turn) is not int or turn < 1:
+                    raise APIError(400, "expected_turn must be a positive integer")
+                if turn != len(game.history) + 1:
+                    raise APIError(409, "The turn changed; the latest game is shown", game=state(saved))
         if action == "resign":
             game.resign()
             self.save(saved)
@@ -188,8 +202,9 @@ class PlayApp:
             try:
                 preview = game.preview(placements(data.get("placements")), words)
             except IllegalMove as exc:
-                return {"valid": False, "score": 0, "words": [], "error": str(exc)}
-            return {"valid": True, "score": preview.score, "words": preview.words, "error": None}
+                return {"valid": False, "score": 0, "words": [], "error": str(exc), "bingo": False}
+            return {"valid": True, "score": preview.score, "words": preview.words, "error": None,
+                    "bingo": preview.bingo}
         if action == "hint":
             move = self.engine_move("csc-fast", game)
             hint = {"type": move.type, "placements": [cell.record() for cell in move.placements],
@@ -204,7 +219,7 @@ class PlayApp:
             except IllegalMove as exc:
                 raise APIError(502, "The engine proposed an illegal hint") from exc
             return {"hint": hint}
-        moves = [game.apply(human_move(request_data(env)), words)]
+        moves = [game.apply(human_move(data), words)]
         if game.status == "active":
             moves.append(self.engine_turn(saved.opponent_id, game, words))
         self.save(saved)
@@ -212,24 +227,27 @@ class PlayApp:
 
     def save(self, saved):
         if not self.store.save(saved):
-            raise APIError(409, "Game changed; reload before trying again")
+            raise APIError(409, "The turn changed; the latest game is shown",
+                           game=state(self.store.get(saved.id)))
 
     def api(self, env, method, path):
         if path in ("/api/health", "/api/opponents"):
             if method != "GET":
                 raise APIError(405, "Method not allowed")
+            dictionary_error = None
             try:
                 self.words()
                 words_ready = True
-            except APIError:
+            except APIError as exc:
                 words_ready = False
+                dictionary_error = str(exc)
             entries = self.opponent_list(words_ready)
             if path == "/api/opponents":
-                return 200, {"opponents": entries}
+                return 200, {"opponents": entries, "dictionary_error": dictionary_error}
             ready = all(engine["available"] for engine in entries[:4])
             return (200 if ready else 503), {
                 "status": "ready" if ready else "unavailable",
-                "dictionary_ready": words_ready, "opponents": entries,
+                "dictionary_ready": words_ready, "opponents": entries, "dictionary_error": dictionary_error,
             }
         if path == "/api/games":
             if method == "GET":
@@ -254,7 +272,7 @@ class PlayApp:
             try:
                 status, value = self.api(env, method, path)
             except APIError as exc:
-                status, value = exc.status, {"error": str(exc)}
+                status, value = exc.status, {"error": str(exc), **exc.details}
             except IllegalMove as exc:
                 status, value = 422, {"error": str(exc)}
             except Exception:

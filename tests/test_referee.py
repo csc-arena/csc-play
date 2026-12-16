@@ -17,14 +17,14 @@ class RefereeTests(unittest.TestCase):
         self.assertEqual(vars(game), vars(Game(24, False)))
         self.assertEqual(game.player(game.seat), "engine")
 
-    def test_go_out_transfers_opponent_rack_value(self):
+    def test_go_out_adds_twice_opponent_rack_value(self):
         game = Game(24, False)
         game.bag, game.racks = "", ["AT", "?Q"]
         game.scores = [60, 85]
         turn = game.apply(play(7, 7, "AT"), {"AT"})
         self.assertEqual(turn["score"], 4)
-        self.assertEqual(turn["adjustments"], {"engine": 10, "human": -10})
-        self.assertEqual(game.scores, [74, 75])
+        self.assertEqual([entry["score"] for entry in game.history[1:]], [20, 0])
+        self.assertEqual(game.scores, [84, 85])
         self.assertEqual((game.status, game.reason, game.winner), ("finished", "played_out", "human"))
 
     def test_six_scoreless_turns_deduct_both_racks(self):
@@ -36,7 +36,8 @@ class RefereeTests(unittest.TestCase):
         move = game.apply(Move("pass"), set())
         self.assertEqual(game.scoreless_turns, 6)
         self.assertEqual(game.scores, [9, 10])
-        self.assertEqual(move["adjustments"], {"human": -11, "engine": -10})
+        self.assertEqual(move["score"], 0)
+        self.assertEqual([entry["score"] for entry in game.history[-2:]], [-11, -10])
         self.assertEqual(game.reason, "six_scoreless_turns")
 
     def test_zero_point_blank_play_resets_scoreless_turns(self):
@@ -45,6 +46,7 @@ class RefereeTests(unittest.TestCase):
         game.scoreless_turns = 5
         move = game.apply(play(7, 7, "at"), {"AT"})
         self.assertEqual(move["score"], 0)
+        self.assertEqual(move["coordinate"], "8H")
         self.assertEqual(game.board[7][7:9], "at")
         self.assertEqual(move["placements"][0], {"row": 7, "col": 7, "tile": "?", "assigned": "A"})
         self.assertEqual((game.scoreless_turns, game.status), (0, "active"))
@@ -75,10 +77,12 @@ class RefereeTests(unittest.TestCase):
         board[7] = ".......a......."
         result = score_placement(board, "T", (Placement(8, 7, "T"),), {"AT"})
         self.assertEqual((result.score, result.words), (1, ["AT"]))
+        self.assertEqual(result.coordinate, "H8")
 
     def test_seven_new_tiles_score_50_point_bonus(self):
         result = score_placement(EMPTY, "EXAMPLE", play(7, 4, "EXAMPLE").placements, {"EXAMPLE"})
         self.assertEqual((result.score, result.leave), (86, ""))
+        self.assertTrue(result.bingo)
 
     def test_invalid_placement_does_not_change_board(self):
         game = Game(24, True)

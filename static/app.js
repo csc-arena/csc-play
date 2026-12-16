@@ -37,6 +37,8 @@ let actionHint = "";
 let dragged = null;
 let highlightedDrop = null;
 let touchDrag = null;
+let setupRequest = null;
+let ignoreTouchClick = 0;
 
 function node(tag, className, text) {
   const item = document.createElement(tag);
@@ -88,9 +90,30 @@ async function api(path, {data, method = data === undefined ? "GET" : "POST", si
   const headers = data === undefined ? undefined : {"Content-Type": "application/json"};
   const response = await fetch(path, {method, headers, signal, body: data === undefined ? undefined : JSON.stringify(data)});
   const payload = await response.json().catch(() => null);
-  if (!response.ok || !payload) throw new Error(payload?.error || "CSC Play is unavailable. Try again.");
+  if (!response.ok || !payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw Object.assign(new Error(typeof payload?.error === "string" ? payload.error : "CSC Play is unavailable. Try again."),
+      {status: response.status, game: payload?.game});
+  }
   return payload;
 }
+
+function requirePayload(valid) {
+  if (!valid) throw new Error("CSC Play returned an invalid response. Try again.");
+}
+
+const strings = (value) => Array.isArray(value) && value.every((entry) => typeof entry === "string");
+const validCell = (p) => p && Number.isInteger(p.row) && p.row >= 0 && p.row < 15 &&
+  Number.isInteger(p.col) && p.col >= 0 && p.col < 15 && typeof p.tile === "string" &&
+  /^[A-Z?]$/.test(p.tile) && (p.tile !== "?" || (typeof p.assigned === "string" && /^[A-Z]$/.test(p.assigned)));
+const validCells = (value) => Array.isArray(value) && value.every(validCell);
+const optionalString = (value) => value == null || typeof value === "string";
+const validSummary = (g) => g && typeof g.id === "string" && /^[0-9a-f]{32}$/.test(g.id) &&
+  typeof g.opponent_name === "string" && ["active", "finished", "resigned"].includes(g.status) &&
+  Number.isInteger(g.scores?.human) && Number.isInteger(g.scores?.engine);
+const validHistory = (row) => row && ["play", "pass", "exchange", "adjustment", "resign"].includes(row.type) &&
+  strings(row.words) && validCells(row.placements) && Number.isInteger(row.score) && Number.isInteger(row.turn) &&
+  optionalString(row.coordinate) && optionalString(row.tiles) && optionalString(row.reason) &&
+  (row.type !== "exchange" || Number.isInteger(row.exchange_count));
 
 function gamePath(action = "") {
   return "/api/games/" + game.id + (action ? "/" + action : "");
@@ -98,7 +121,8 @@ function gamePath(action = "") {
 
 function savedGameId(id) {
   try {
-    if (id !== undefined) localStorage.setItem(ID_KEY, id);
+    if (id === null) localStorage.removeItem(ID_KEY);
+    else if (id !== undefined) localStorage.setItem(ID_KEY, id);
     return localStorage.getItem(ID_KEY);
   } catch {
     return null;
@@ -121,8 +145,17 @@ function cancelValidation() {
   validation = null;
 }
 
-function setGame(state) {
+function setGame(state, resetFocus = false) {
+  requirePayload(validSummary(state) && typeof state.opponent_id === "string" && optionalString(state.reason) &&
+    typeof state.human_goes_first === "boolean" && strings(state.board) && state.board.length === 15 &&
+    state.board.every((row) => /^[.A-Za-z]{15}$/.test(row)) &&
+    typeof state.human_rack === "string" && /^[A-Z?]{0,7}$/.test(state.human_rack) &&
+    Number.isInteger(state.bag_count) && Number.isInteger(state.opponent_rack_count) && Number.isInteger(state.scoreless_turns) &&
+    state.unseen_tile_counts && [...LETTERS].every((tile) => Number.isInteger(state.unseen_tile_counts[tile])) &&
+    (state.status !== "active" || (Number.isInteger(state.turn) && ["human", "engine"].includes(state.current_player))) &&
+    Array.isArray(state.history) && state.history.every(validHistory) && validCells(state.last_move));
   game = state;
+  if (resetFocus) focusCell(112);
   tiles = Array.from(game.human_rack, (letter, id) => ({letter, id}));
   pending.clear();
   toExchange.clear();
@@ -135,16 +168,16 @@ function setGame(state) {
 }
 
 function renderBoard() {
-  const lastEngine = game?.history.slice().reverse().find((move) => move.player === "engine");
-  const fresh = new Set(lastEngine?.placements.map(({row, col}) => row * 15 + col));
+  const fresh = new Set(game?.last_move.map(({row, col}) => row * 15 + col));
   for (const [index, cell] of cells.entries()) {
     const row = Math.floor(index / 15), col = index % 15;
     const square = COLS[col] + (row + 1);
     const premium = PREMIUM[PREMIUMS[row][col]];
     const center = row === 7 && col === 7;
-    const draft = pending.get(index);
+    const draft = exchangeMode ? null : pending.get(index);
     const played = game?.board[row][col] || ".";
     cell.className = "board-cell";
+    cell.draggable = Boolean(draft && editable());
     cell.setAttribute("aria-disabled", String(!editable() || exchangeMode || played !== "."));
     if (draft || played !== ".") {
       const blank = draft ? draft.tile === "?" : played !== played.toUpperCase();
@@ -152,8 +185,9 @@ function renderBoard() {
       cell.classList.add("tile");
       if (blank) cell.classList.add("blank");
       if (draft) cell.classList.add(draft.hinted ? "hinted" : "pending");
-      if (fresh.has(index) && !draft) cell.classList.add("fresh");
-      const state = draft ? (draft.hinted ? "Hint: " : "Pending: ") : (fresh.has(index) ? "Engine played: " : "");
+      if (fresh.has(index) && !draft) cell.classList.add("fresh", game.last_move_player === "human" ? "human-fresh" : "engine-fresh");
+      const state = draft ? (draft.hinted ? "Hint: " : "Pending: ") :
+        (fresh.has(index) ? (game.last_move_player === "human" ? "You played: " : "Engine played: ") : "");
       renderTile(cell, letter, blank);
       cell.setAttribute("aria-label", square + ", " + state + (blank ? "blank as " : "") + letter);
     } else {
@@ -172,7 +206,7 @@ function usedTiles() {
 function renderRack() {
   const content = document.createDocumentFragment();
   const focused = document.activeElement?.dataset.tileId;
-  const used = usedTiles();
+  const used = exchangeMode ? new Set() : usedTiles();
   for (let slot = 0; slot < 7; slot++) {
     const tile = tiles[slot];
     if (!tile || used.has(tile.id)) {
@@ -196,10 +230,11 @@ function renderRack() {
 function renderControls() {
   const canPlay = editable();
   const score = validation?.valid ? " · " + validation.score : "";
-  $("play").textContent = "Play" + score;
-  $("play").disabled = !canPlay || exchangeMode || !validation?.valid;
-  $("recall").disabled = !canPlay || (!pending.size && !toExchange.size);
-  $("shuffle").disabled = !canPlay || tiles.length - pending.size < 2;
+  $("play").textContent = validation?.retry && !exchangeMode ? "Retry check" : "Play" + score;
+  $("play").disabled = !canPlay || exchangeMode || !(validation?.valid || validation?.retry);
+  $("play").hidden = exchangeMode;
+  $("recall").disabled = !canPlay || !(exchangeMode ? toExchange.size : pending.size);
+  $("shuffle").disabled = !canPlay || (exchangeMode ? tiles.length : tiles.length - pending.size) < 2;
   $("exchange").disabled = !canPlay || game.bag_count < 7;
   $("exchange").setAttribute("aria-pressed", String(exchangeMode));
   $("confirm-exchange").hidden = !exchangeMode;
@@ -227,8 +262,12 @@ function renderControls() {
   } else if (actionHint) text = actionHint;
   else if (game && game.status !== "active") text = "This game has ended.";
   $("preview").textContent = text;
+  if (!busy && !exchangeMode && validation?.valid && validation.bingo) {
+    $("preview").append(" ", node("span", "bingo", "+50 bingo"));
+  }
   $("preview").dataset.state = previewState;
-  $("rack-help").textContent = game ? "Click or drag to place a tile." : "Start a game to draw your tiles.";
+  $("rack-help").textContent = !game ? "Start a game to draw your tiles." :
+    game.status !== "active" ? "Game over." : exchangeMode ? "Select rack tiles to exchange." : "Click or drag to place a tile.";
 }
 
 function renderGame() {
@@ -250,16 +289,25 @@ function renderGame() {
     $("result-summary").textContent = "Final score: " + game.scores.human + "–" + game.scores.engine + (reason ? " · " + reason : "");
   }
   const history = game?.history ?? [];
-  $("history-count").textContent = history.length ? history.length + (history.length === 1 ? " turn" : " turns") : "";
+  const turns = history.filter(({type}) => type !== "adjustment").length;
+  $("history-count").textContent = turns ? turns + (turns === 1 ? " turn" : " turns") : "";
   $("history-empty").hidden = history.length !== 0;
   $("history").replaceChildren(...history.slice().reverse().map((move) => {
     const entry = node("li");
     const description = node("div");
-    const detail = move.type === "play" ? move.words.join(", ") :
-      (move.type === "pass" ? "Pass" : "Exchanged " + move.exchange_count + (move.exchange_count === 1 ? " tile" : " tiles"));
+    const blanks = move.placements.filter(({tile}) => tile === "?").map(({assigned}) => assigned);
+    const detail = {
+      play: [move.coordinate, move.words.join(", "), blanks.length ? "Blank: " + blanks.join(", ") : ""].filter(Boolean).join(" · "),
+      pass: "Pass", exchange: "Exchanged " + (move.tiles || move.exchange_count + (move.exchange_count === 1 ? " tile" : " tiles")),
+      adjustment: move.reason === "played_out" ? "Play-out rack adjustment" : "Six scoreless turns · rack deduction",
+      resign: "Resigned",
+    }[move.type];
+    const detailNode = node("span", "history-move muted", detail);
+    if (move.bingo) detailNode.append(" ", node("span", "bingo", "+50 bingo"));
     description.append(node("span", "history-player", move.player === "human" ? "You" : game.opponent_name),
-      node("span", "history-move muted", detail));
-    entry.append(node("small", "muted", "#" + move.turn), description, node("strong", "history-score", "+" + move.score));
+      detailNode);
+    entry.append(node("small", "muted", "#" + move.turn), description,
+      node("strong", "history-score", (move.score >= 0 ? "+" : "−") + Math.abs(move.score)));
     return entry;
   }));
   for (const [letter, {item, count}] of tracker) {
@@ -291,9 +339,11 @@ function checkDraft() {
     validateRequest = controller;
     try {
       const result = await api(path, {data, signal: controller.signal});
+      requirePayload(typeof result.valid === "boolean" && Number.isInteger(result.score) && strings(result.words) &&
+        (result.valid || typeof result.error === "string"));
       if (validateRequest === controller) validation = result;
     } catch (error) {
-      if (!controller.signal.aborted) validation = {valid: false, error: error.message};
+      if (!controller.signal.aborted) validation = {valid: false, error: error.message, retry: true};
     } finally {
       if (validateRequest === controller) {
         validateRequest = null;
@@ -337,7 +387,7 @@ function placeTile(id, index, assigned) {
 }
 
 function pickTile(id) {
-  if (!editable() || usedTiles().has(id)) return;
+  if (!editable() || (!exchangeMode && usedTiles().has(id))) return;
   if (exchangeMode) {
     if (toExchange.has(id)) toExchange.delete(id);
     else toExchange.add(id);
@@ -349,7 +399,7 @@ function pickTile(id) {
 }
 
 function recall() {
-  pending.clear();
+  if (!exchangeMode) pending.clear();
   toExchange.clear();
   selected = null;
   draftChanged();
@@ -362,21 +412,45 @@ function setDropTarget(cell) {
   cell?.classList.add("drag-target");
 }
 
-function dropTile(cell, id) {
+function dropTile(cell, source) {
   if (!cell) return;
   const index = Number(cell.dataset.index);
+  if (!canDrop(index)) return;
   focusCell(index);
-  placeTile(id, index);
+  if (source.index === undefined) {
+    placeTile(source.id, index);
+  } else {
+    const draft = pending.get(source.index);
+    if (!draft) return;
+    pending.delete(source.index);
+    pending.set(index, {...draft, row: Math.floor(index / 15), col: index % 15});
+    selected = null;
+    draftChanged();
+  }
+}
+
+function dragSource(target) {
+  if (!(target instanceof Element)) return;
+  const onRack = target.closest(".rack-tile[data-tile-id]");
+  if (onRack) return {id: Number(onRack.dataset.tileId), tile: onRack};
+  const onBoard = target.closest(".board-cell[data-index]");
+  const index = Number(onBoard?.dataset.index);
+  if (pending.has(index)) return {index, tile: onBoard};
 }
 
 function bindBoard() {
   board.addEventListener("click", (event) => {
     const cell = event.target.closest(".board-cell");
     if (!cell) return;
+    if (event.detail && performance.now() < ignoreTouchClick) return;
     const index = Number(cell.dataset.index);
     focusCell(index);
     if (!editable() || exchangeMode) return;
-    if (pending.delete(index)) {
+    if (pending.get(index)?.tile === "?") {
+      blankTarget = {index, edit: true};
+      $("remove-blank").hidden = false;
+      $("blank-dialog").showModal();
+    } else if (pending.delete(index)) {
       draftChanged();
     } else if (selected !== null) {
       placeTile(selected, index);
@@ -418,35 +492,37 @@ function bindBoard() {
 
 function bindRack() {
   rack.addEventListener("click", (event) => {
+    if (event.detail && performance.now() < ignoreTouchClick) return;
     const tile = event.target.closest(".rack-tile");
     if (tile) pickTile(Number(tile.dataset.tileId));
   });
-  rack.addEventListener("dragstart", (event) => {
-    const tile = event.target.closest(".rack-tile");
-    if (!tile || !editable() || exchangeMode || touchDrag) {
+  document.addEventListener("dragstart", (event) => {
+    const source = dragSource(event.target);
+    if (!source || !editable() || exchangeMode || touchDrag) {
       event.preventDefault();
       return;
     }
-    dragged = Number(tile.dataset.tileId);
+    dragged = source;
     event.dataTransfer.effectAllowed = "move";
-    event.dataTransfer.setData("text/plain", String(dragged));
+    event.dataTransfer.setData("text/plain", String(source.id ?? source.index));
   });
   document.addEventListener("dragend", () => {
     dragged = null;
     setDropTarget(null);
   });
-  rack.addEventListener("pointerdown", (event) => {
-    const tile = event.target.closest(".rack-tile");
-    if (event.pointerType !== "touch" || !event.isPrimary || !tile || !editable() || exchangeMode) return;
-    touchDrag = {id: Number(tile.dataset.tileId), pointer: event.pointerId, x: event.clientX, y: event.clientY, tile};
+  document.addEventListener("pointerdown", (event) => {
+    if (event.pointerType !== "touch" || !event.isPrimary || !editable() || exchangeMode) return;
+    const source = dragSource(event.target);
+    if (!source) return;
+    touchDrag = {...source, pointer: event.pointerId, x: event.clientX, y: event.clientY};
   });
-  rack.addEventListener("pointermove", (event) => {
+  document.addEventListener("pointermove", (event) => {
     const drag = touchDrag;
     if (!drag || drag.pointer !== event.pointerId) return;
     if (!drag.ghost) {
       if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 8) return;
       drag.ghost = drag.tile.cloneNode(true);
-      drag.ghost.classList.add("drag-ghost");
+      drag.ghost.className = "rack-tile drag-ghost";
       drag.ghost.tabIndex = -1;
       drag.ghost.setAttribute("aria-hidden", "true");
       document.body.append(drag.ghost);
@@ -461,21 +537,22 @@ function bindRack() {
     if (!drag || drag.pointer !== event.pointerId) return;
     touchDrag = null;
     if (!drag.ghost) return;
+    ignoreTouchClick = performance.now() + 120;
     drag.ghost.remove();
     const cell = highlightedDrop;
     setDropTarget(null);
-    if (event.type === "pointerup") dropTile(cell, drag.id);
+    if (event.type === "pointerup") dropTile(cell, drag);
   }
-  rack.addEventListener("pointerup", finishTouch);
-  rack.addEventListener("pointercancel", finishTouch);
+  document.addEventListener("pointerup", finishTouch);
+  document.addEventListener("pointercancel", finishTouch);
 }
 
 async function perform(label, operation, onError = (error) => showNotice(error.message)) {
   if (busy) return;
   busy = label;
   showNotice();
-  renderGame();
   try {
+    renderGame();
     await operation();
   } catch (error) {
     onError(error);
@@ -487,10 +564,25 @@ async function perform(label, operation, onError = (error) => showNotice(error.m
 
 function submitMove(data) {
   if (!editable()) return;
-  return perform("Engine thinking…", async () => setGame(await api(gamePath("move"), {data})));
+  return submitTurn("move", "Engine thinking…", data);
+}
+
+function submitTurn(action, label, data = {}) {
+  return perform(label, async () => {
+    try {
+      setGame(await api(gamePath(action), {data: {...data, expected_turn: game.turn}}));
+    } catch (error) {
+      if (error.status !== 409 || error.game?.id !== game.id) throw error;
+      setGame(error.game);
+      showNotice(error.message);
+    }
+  });
 }
 
 function showHint(hint) {
+  requirePayload(hint && ["play", "exchange", "pass"].includes(hint.type) && validCells(hint.placements) &&
+    (hint.type !== "play" || hint.placements.length > 0) &&
+    (hint.type !== "exchange" || (typeof hint.tiles === "string" && /^[A-Z?]{1,7}$/.test(hint.tiles))));
   const available = tiles.slice();
   function take(letter) {
     const index = available.findIndex((tile) => tile.letter === letter);
@@ -523,9 +615,16 @@ async function setupGame(again = false) {
   $("new-status").textContent = "Loading opponents…";
   $("start").disabled = true;
   select.disabled = true;
+  setupRequest?.abort();
+  const controller = new AbortController();
+  setupRequest = controller;
   dialog.showModal();
   try {
-    ({opponents} = await api("/api/opponents"));
+    const payload = await api("/api/opponents", {signal: controller.signal});
+    if (!dialog.open || setupRequest !== controller || controller.signal.aborted) return;
+    requirePayload(Array.isArray(payload.opponents) && payload.opponents.every((entry) => entry &&
+      typeof entry.name === "string" && typeof entry.id === "string" && typeof entry.available === "boolean"));
+    opponents = payload.opponents;
     renderControls();
     select.replaceChildren(...opponents.map(({id, name, available}) => {
       const option = node("option", "", available ? name : name + " (unavailable)");
@@ -537,11 +636,12 @@ async function setupGame(again = false) {
       opponents.find(({available}) => available);
     if (opponent) select.value = opponent.id;
     else select.selectedIndex = -1;
-    $("new-status").textContent = opponent ? "" : "No opponents are available right now.";
+    $("new-status").textContent = opponent ? "" :
+      (typeof payload.dictionary_error === "string" ? payload.dictionary_error : "No opponents are available right now.");
     $("start").disabled = !opponent;
     select.disabled = !opponent;
   } catch (error) {
-    $("new-status").textContent = error.message;
+    if (!controller.signal.aborted && dialog.open) $("new-status").textContent = error.message;
   }
 }
 
@@ -554,6 +654,7 @@ async function showRecent() {
   dialog.showModal();
   try {
     const {games} = await api("/api/games");
+    requirePayload(Array.isArray(games) && games.every(validSummary));
     status.textContent = games.length ? "" : "Your games will appear here.";
     for (const entry of games) {
       const item = button("");
@@ -582,17 +683,26 @@ function bindControls() {
     event.preventDefault();
     if (busy || $("start").disabled) return;
     const first = event.currentTarget.elements.first.value;
+    const dialog = $("new-dialog");
+    const controller = setupRequest;
     const data = {opponent_id: $("opponent").value, human_goes_first: first === "random" ? first : first === "true"};
     $("start").disabled = true;
-    $("new-status").textContent = first === "true" ? "Setting up your game…" : "Waiting for the first turn…";
-    perform(first === "true" ? "Starting game…" : "Engine thinking…", async () => {
+    $("new-status").textContent = first === "false" ? "Waiting for the engine to open…" : "Setting up your game…";
+    perform(first === "false" ? "Engine thinking…" : "Starting game…", async () => {
       try {
-        setGame(await api("/api/games", {data}));
-        $("new-dialog").close();
+        const state = await api("/api/games", {data, signal: controller.signal});
+        if (!dialog.open || controller.signal.aborted || setupRequest !== controller) return;
+        setGame(state, true);
+        dialog.close();
       } finally {
-        $("start").disabled = false;
+        if (dialog.open && setupRequest === controller) $("start").disabled = false;
       }
-    }, (error) => { $("new-status").textContent = error.message; });
+    }, (error) => {
+      if (!controller.signal.aborted && dialog.open && setupRequest === controller) $("new-status").textContent = error.message;
+    });
+  });
+  $("new-dialog").addEventListener("close", () => {
+    if (!$("new-dialog").open) setupRequest?.abort();
   });
   document.querySelectorAll("[data-close]").forEach((item) => {
     item.addEventListener("click", () => $(item.dataset.close).close());
@@ -602,20 +712,35 @@ function bindControls() {
     choice.addEventListener("click", () => {
       const target = blankTarget;
       $("blank-dialog").close();
-      if (target) {
+      if (target?.edit && pending.has(target.index)) {
+        pending.get(target.index).assigned = letter;
+        draftChanged();
+        focusCell(target.index, true);
+      } else if (target) {
         placeTile(target.id, target.index, letter);
         focusCell(target.index, true);
       }
     });
     $("blank-letters").append(choice);
   }
-  $("blank-dialog").addEventListener("close", () => { blankTarget = null; });
+  $("remove-blank").addEventListener("click", () => {
+    if (blankTarget?.edit) pending.delete(blankTarget.index);
+    $("blank-dialog").close();
+    draftChanged();
+  });
+  $("blank-dialog").addEventListener("close", () => {
+    blankTarget = null;
+    $("remove-blank").hidden = true;
+  });
   $("play").addEventListener("click", () => {
-    if (validation?.valid) submitMove({type: "play", placements: placements()});
+    if (validation?.retry) {
+      checkDraft();
+      renderControls();
+    } else if (validation?.valid) submitMove({type: "play", placements: placements()});
   });
   $("recall").addEventListener("click", recall);
   $("shuffle").addEventListener("click", () => {
-    const used = usedTiles();
+    const used = exchangeMode ? new Set() : usedTiles();
     const free = tiles.flatMap((tile, index) => used.has(tile.id) ? [] : [index]);
     for (let i = free.length - 1; i > 0; i--) {
       const a = free[i], b = free[Math.floor(Math.random() * (i + 1))];
@@ -625,7 +750,11 @@ function bindControls() {
   });
   $("exchange").addEventListener("click", () => {
     exchangeMode = !exchangeMode;
-    recall();
+    toExchange.clear();
+    selected = null;
+    if (exchangeMode) cancelValidation();
+    else checkDraft();
+    renderDraft();
   });
   $("confirm-exchange").addEventListener("click", () => {
     submitMove({type: "exchange", tiles: tiles.filter(({id}) => toExchange.has(id)).map(({letter}) => letter).join("")});
@@ -637,7 +766,7 @@ function bindControls() {
   $("resign").addEventListener("click", () => $("resign-dialog").showModal());
   $("confirm-resign").addEventListener("click", () => {
     $("resign-dialog").close();
-    perform("Resigning…", async () => setGame(await api(gamePath("resign"), {method: "POST"})));
+    submitTurn("resign", "Resigning…");
   });
 }
 
@@ -650,5 +779,8 @@ renderGame();
 
 const previous = savedGameId();
 if (previous && /^[0-9a-f]{32}$/.test(previous)) {
-  perform("Loading game…", async () => setGame(await api("/api/games/" + previous)));
+  perform("Loading game…", async () => setGame(await api("/api/games/" + previous)), (error) => {
+    if (error.status === 404) savedGameId(null);
+    else showNotice(error.message);
+  });
 }
