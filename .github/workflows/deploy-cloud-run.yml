@@ -1,0 +1,66 @@
+name: Deploy to Cloud Run
+
+on:
+  workflow_dispatch:
+    inputs:
+      service_name:
+        description: Cloud Run service name
+        required: false
+        default: csc-play
+      region:
+        description: GCP region (match your Neon project region)
+        required: false
+        default: asia-southeast1
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud (Workload Identity Federation)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Artifact Registry Docker auth
+        run: gcloud auth configure-docker "${{ inputs.region }}-docker.pkg.dev" --quiet
+
+      - name: Build and push container image
+        env:
+          IMAGE: ${{ inputs.region }}-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/${{ secrets.GCP_ARTIFACT_REPO || 'csc-play' }}/${{ inputs.service_name }}:${{ github.sha }}
+        run: |
+          docker build -t "$IMAGE" .
+          docker push "$IMAGE"
+
+      - name: Deploy to Cloud Run
+        env:
+          IMAGE: ${{ inputs.region }}-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/${{ secrets.GCP_ARTIFACT_REPO || 'csc-play' }}/${{ inputs.service_name }}:${{ github.sha }}
+          GCS_LEXICON_BUCKET: ${{ secrets.GCS_LEXICON_BUCKET }}
+          DATABASE_URL_SECRET: ${{ secrets.GCP_DATABASE_URL_SECRET || 'csc-play-database-url:latest' }}
+        run: |
+          gcloud run deploy "${{ inputs.service_name }}" \
+            --image="$IMAGE" \
+            --region="${{ inputs.region }}" \
+            --platform=managed \
+            --allow-unauthenticated \
+            --min-instances=0 \
+            --max-instances=5 \
+            --cpu=2 \
+            --memory=1Gi \
+            --concurrency=4 \
+            --timeout=120 \
+            --execution-environment=gen2 \
+            --add-volume="name=lexicon,type=cloud-storage,bucket=${GCS_LEXICON_BUCKET},readonly=true" \
+            --add-volume-mount="volume=lexicon,mount-path=/data" \
+            --set-env-vars="CSC_PLAY_WORD_LIST=/data/csw24.txt,CSC_PLAY_MAX_ENGINE_SLOTS=2" \
+            --set-secrets="DATABASE_URL=${DATABASE_URL_SECRET}"

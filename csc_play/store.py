@@ -38,7 +38,10 @@ class Store:
             """)
 
     def connect(self):
-        return sqlite3.connect(self.path)
+        db = sqlite3.connect(self.path, timeout=5.0)
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA busy_timeout=5000")
+        return db
 
     def create(self, opponent_id, opponent_name, game):
         game_id = uuid.uuid4().hex
@@ -73,3 +76,71 @@ class Store:
                 WHERE id = ? AND version = ?
             """, (json.dumps(vars(saved.game)), saved.id, saved.version))
             return result.rowcount == 1
+
+
+class PostgresStore:
+    def __init__(self, dsn, *, min_size=0, max_size=8):
+        try:
+            from psycopg_pool import ConnectionPool
+        except ImportError as exc:
+            raise RuntimeError("psycopg_pool is required when DATABASE_URL is set") from exc
+        self.pool = ConnectionPool(dsn, min_size=min_size, max_size=max_size, open=True)
+        with self.pool.connection() as conn, conn.cursor() as cur:
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS games (
+                    id TEXT PRIMARY KEY,
+                    opponent_id TEXT NOT NULL,
+                    opponent_name TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    version INTEGER NOT NULL DEFAULT 0,
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+            """)
+            conn.commit()
+
+    def close(self):
+        self.pool.close()
+
+    def create(self, opponent_id, opponent_name, game):
+        game_id = uuid.uuid4().hex
+        with self.pool.connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO games (id, opponent_id, opponent_name, state) VALUES (%s, %s, %s, %s)",
+                (game_id, opponent_id, opponent_name, json.dumps(vars(game))),
+            )
+            conn.commit()
+        return SavedGame(game_id, opponent_id, opponent_name, game, 0)
+
+    def get(self, game_id):
+        with self.pool.connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, opponent_id, opponent_name, state, version FROM games WHERE id = %s",
+                (game_id,),
+            )
+            row = cur.fetchone()
+        return Store.saved(row) if row else None
+
+    def recent(self):
+        with self.pool.connection() as conn, conn.cursor() as cur:
+            cur.execute("""
+                SELECT id, opponent_id, opponent_name, state, version FROM games
+                ORDER BY updated_at DESC, id DESC LIMIT 20
+            """)
+            rows = cur.fetchall()
+        return [Store.saved(row) for row in rows]
+
+    def save(self, saved):
+        with self.pool.connection() as conn, conn.cursor() as cur:
+            cur.execute("""
+                UPDATE games SET state = %s, version = version + 1, updated_at = NOW()
+                WHERE id = %s AND version = %s
+            """, (json.dumps(vars(saved.game)), saved.id, saved.version))
+            updated = cur.rowcount == 1
+            conn.commit()
+        return updated
+
+
+def open_store(db_path=None, database_url=None):
+    if database_url:
+        return PostgresStore(database_url)
+    return Store(db_path)

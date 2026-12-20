@@ -21,7 +21,57 @@ Open `http://localhost:8080` to play. The threaded server listens on
 or use the WSGI callable `csc_play.app:app` with your own server. Use a
 managed reverse proxy for TLS and connection limits when hosting it.
 `CSC_PLAY_RUNTIME` changes the runtime directory; `CSC_PLAY_WORD_LIST` and
-`CSC_PLAY_DB` override the default dictionary and database paths.
+`CSC_PLAY_DB` override the default dictionary and database paths. Set
+`DATABASE_URL` to a PostgreSQL connection string (e.g. Neon) to use shared
+PostgreSQL storage instead of local SQLite, and `CSC_PLAY_MAX_ENGINE_SLOTS`
+(default `2`) to tune concurrent engine subprocesses per container.
+
+## Deploy on Google Cloud Run + Neon
+
+The repository includes a multi-stage `Dockerfile` (building `csc-engine` and
+`greedy-engine` statically into `/csc-runtime/bin/` and serving `csc_play.app:app`
+with Gunicorn), a keyless GitHub Actions workflow at
+`.github/workflows/deploy-cloud-run.yml` (using Workload Identity Federation),
+a one-time GCP bootstrap script at `deploy/setup-wif.sh`, and a direct deploy
+script at `deploy/cloud-run.sh`.
+
+1. **Create a Neon PostgreSQL database** at https://neon.tech in a region close to
+   your Cloud Run region and copy its **pooled** `DATABASE_URL` connection string.
+2. **Upload your authorized `csw24.txt`** to a private Google Cloud Storage bucket
+   (never committed to Git or baked into the Docker image).
+3. **Bootstrap keyless GitHub Actions (Workload Identity Federation)** once from
+   Google Cloud Shell (https://shell.cloud.google.com):
+
+```sh
+GCP_PROJECT_ID=your-gcp-project \
+GCS_LEXICON_BUCKET=your-private-bucket \
+NEON_DATABASE_URL='postgresql://...' \
+REGION=asia-southeast1 \
+./deploy/setup-wif.sh
+```
+
+   Then add the 4 printed values (`GCP_PROJECT_ID`,
+   `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_SERVICE_ACCOUNT`, `GCS_LEXICON_BUCKET`)
+   as GitHub repository secrets and trigger **Deploy to Cloud Run** in the
+   Actions tab.
+
+   Or deploy directly with `gcloud`:
+
+```sh
+GCS_LEXICON_BUCKET=your-private-bucket \
+DATABASE_URL_SECRET=csc-play-database-url:latest \
+REGION=asia-southeast1 \
+./deploy/cloud-run.sh
+```
+
+Local Docker test (mounting a local `csw24.txt` read-only):
+
+```sh
+docker build -t csc-play .
+docker run --rm -p 127.0.0.1:8080:8080 \
+  --mount type=bind,src=/absolute/path/to/csw24.txt,dst=/data/csw24.txt,readonly \
+  csc-play
+```
 
 ## JSON API
 
