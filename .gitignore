@@ -8,6 +8,7 @@ data/
 runtime/
 audit/
 *.txt
+!requirements.txt
 *.dic
 *.dict
 *.lex

@@ -12,7 +12,7 @@ from threading import BoundedSemaphore
 
 from .adapters import RUNTIME, EngineError, opponents
 from .referee import LETTERS, Game, IllegalMove, Move, Placement, load_words
-from .store import REPO, Store
+from .store import REPO, open_store
 
 LOG = logging.getLogger(__name__)
 STATIC = REPO / "static"
@@ -114,15 +114,16 @@ def state(saved):
 
 
 class PlayApp:
-    def __init__(self, *, runtime=RUNTIME, db_path=None, word_list=None, extra_engines=None):
+    def __init__(self, *, runtime=RUNTIME, db_path=None, database_url=None, word_list=None,
+                 extra_engines=None, max_engine_slots=2):
         runtime = Path(runtime).resolve()
         word_list = Path(word_list or runtime / "csw24.txt").resolve()
         if runtime.is_relative_to(REPO) or word_list.is_relative_to(REPO):
             raise ValueError("Runtime assets must be outside the repository")
-        self.store = Store(db_path or runtime / "csc-play.db")
+        self.store = open_store(db_path or runtime / "csc-play.db", database_url=database_url)
         self.word_list = word_list
         self.opponents = opponents(runtime, word_list, extra_engines)
-        self.engine_slots = BoundedSemaphore(2)
+        self.engine_slots = BoundedSemaphore(max(1, int(max_engine_slots)))
 
     def words(self):
         if not self.word_list.is_file():
@@ -301,8 +302,10 @@ def from_env():
     return PlayApp(
         runtime=os.environ.get("CSC_PLAY_RUNTIME", RUNTIME),
         db_path=os.environ.get("CSC_PLAY_DB"),
+        database_url=os.environ.get("DATABASE_URL"),
         word_list=os.environ.get("CSC_PLAY_WORD_LIST"),
         extra_engines=os.environ.get("CSC_EXTRA_ENGINES_JSON"),
+        max_engine_slots=int(os.environ.get("CSC_PLAY_MAX_ENGINE_SLOTS", "2")),
     )
 
 
