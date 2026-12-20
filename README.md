@@ -30,16 +30,32 @@ PostgreSQL storage instead of local SQLite, and `CSC_PLAY_MAX_ENGINE_SLOTS`
 
 The repository includes a multi-stage `Dockerfile` (building `csc-engine` and
 `greedy-engine` statically into `/csc-runtime/bin/` and serving `csc_play.app:app`
-with Gunicorn) and a helper script at `deploy/cloud-run.sh`.
+with Gunicorn), a keyless GitHub Actions workflow at
+`.github/workflows/deploy-cloud-run.yml` (using Workload Identity Federation),
+a one-time GCP bootstrap script at `deploy/setup-wif.sh`, and a direct deploy
+script at `deploy/cloud-run.sh`.
 
 1. **Create a Neon PostgreSQL database** at https://neon.tech in a region close to
    your Cloud Run region and copy its **pooled** `DATABASE_URL` connection string.
 2. **Upload your authorized `csw24.txt`** to a private Google Cloud Storage bucket
-   (never committed to Git or baked into the Docker image) and grant your Cloud Run
-   service account `roles/storage.objectViewer` on that bucket.
-3. **Store `DATABASE_URL` in Secret Manager** (recommended, e.g. secret name
-   `csc-play-database-url` with `roles/secretmanager.secretAccessor` granted to the
-   Cloud Run service account) or export `DATABASE_URL` in your shell, then deploy:
+   (never committed to Git or baked into the Docker image).
+3. **Bootstrap keyless GitHub Actions (Workload Identity Federation)** once from
+   Google Cloud Shell (https://shell.cloud.google.com):
+
+```sh
+GCP_PROJECT_ID=your-gcp-project \
+GCS_LEXICON_BUCKET=your-private-bucket \
+NEON_DATABASE_URL='postgresql://...' \
+REGION=asia-southeast1 \
+./deploy/setup-wif.sh
+```
+
+   Then add the 4 printed values (`GCP_PROJECT_ID`,
+   `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_SERVICE_ACCOUNT`, `GCS_LEXICON_BUCKET`)
+   as GitHub repository secrets and trigger **Deploy to Cloud Run** in the
+   Actions tab.
+
+   Or deploy directly with `gcloud`:
 
 ```sh
 GCS_LEXICON_BUCKET=your-private-bucket \
