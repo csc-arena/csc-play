@@ -97,6 +97,18 @@ button.danger { color: #82402e; }
 .premium-dw { background: #efd4c4; color: #693a2a; }
 .premium-tl { background: #b8dad2; color: #244d42; }
 .premium-dl { background: #d1e4eb; color: #2c4d59; }
+.board-cell.typing-cursor, .board-cell.typing-cursor:hover {
+  outline: 2px solid var(--forest);
+  outline-offset: -2px;
+  background: #d7eadc;
+  color: var(--forest-deep);
+  z-index: 1;
+}
+.board-cell.typing-cursor .cursor-arrow {
+  font-size: clamp(12px, 3.8cqw, 24px);
+  line-height: 1;
+  font-weight: 800;
+}
 .board-cell.center { font-size: clamp(10px, 3cqw, 22px); }
 .board-cell.tile, .rack-tile, .rack-slot {
   background: var(--tile); color: var(--tile-ink); font-weight: 750;

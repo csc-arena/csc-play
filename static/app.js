@@ -26,6 +26,8 @@ let game = null;
 let tiles = [];
 let opponents = [];
 let selected = null;
+let typingCursor = null;
+const typedStack = [];
 let exchangeMode = false;
 let blankTarget = null;
 let boardFocus = 7 * 15 + 7;
@@ -160,6 +162,7 @@ function setGame(state, resetFocus = false) {
   pending.clear();
   toExchange.clear();
   selected = null;
+  clearTyping();
   exchangeMode = false;
   actionHint = "";
   cancelValidation();
@@ -176,10 +179,12 @@ function renderBoard() {
     const center = row === 7 && col === 7;
     const draft = exchangeMode ? null : pending.get(index);
     const played = game?.board[row][col] || ".";
+    const isCursor = !exchangeMode && editable() && typingCursor?.index === index;
     cell.className = "board-cell";
     cell.draggable = Boolean(draft && editable());
     cell.setAttribute("aria-disabled", String(!editable() || exchangeMode || played !== "."));
     if (draft || played !== ".") {
+      delete cell.dataset.dir;
       const blank = draft ? draft.tile === "?" : played !== played.toUpperCase();
       const letter = draft ? draft.assigned || draft.tile : played.toUpperCase();
       cell.classList.add("tile");
@@ -193,8 +198,17 @@ function renderBoard() {
     } else {
       if (premium) cell.classList.add("premium-" + premium[0]);
       if (center) cell.classList.add("center");
-      cell.textContent = center ? "★" : (premium?.[0].toUpperCase() || "");
-      cell.setAttribute("aria-label", square + (center ? ", center, double word" : (premium ? ", " + premium[1] : "")));
+      if (isCursor) {
+        cell.classList.add("typing-cursor", typingCursor.dir === "V" ? "typing-v" : "typing-h");
+        cell.dataset.dir = typingCursor.dir;
+        cell.replaceChildren(node("span", "cursor-arrow", typingCursor.dir === "V" ? "↓" : "→"));
+        const dirLabel = typingCursor.dir === "V" ? "typing vertically" : "typing horizontally";
+        cell.setAttribute("aria-label", square + (center ? ", center, double word" : (premium ? ", " + premium[1] : "")) + ", " + dirLabel);
+      } else {
+        delete cell.dataset.dir;
+        cell.textContent = center ? "★" : (premium?.[0].toUpperCase() || "");
+        cell.setAttribute("aria-label", square + (center ? ", center, double word" : (premium ? ", " + premium[1] : "")));
+      }
     }
   }
 }
@@ -246,7 +260,7 @@ function renderControls() {
   $("recent-open").disabled = !!busy;
   $("play-again").disabled = !!busy;
 
-  let text = "Select a tile, then choose a board square.";
+  let text = "Select a tile or click a board square to type.";
   let previewState = "";
   if (busy) text = busy;
   else if (exchangeMode) {
@@ -262,13 +276,18 @@ function renderControls() {
     previewState = "invalid";
   } else if (actionHint) text = actionHint;
   else if (game && game.status !== "active") text = "This game has ended.";
+  else if (typingCursor) {
+    text = typingCursor.dir === "V"
+      ? "Typing vertically — click square again for horizontal."
+      : "Typing horizontally — click square again for vertical.";
+  }
   $("preview").textContent = text;
   if (!busy && !exchangeMode && validation?.valid && validation.bingo) {
     $("preview").append(" ", node("span", "bingo", "+50 bingo"));
   }
   $("preview").dataset.state = previewState;
   $("rack-help").textContent = !game ? "Start a game to draw your tiles." :
-    game.status !== "active" ? "Game over." : exchangeMode ? "Select rack tiles to exchange." : "Click or drag to place a tile.";
+    game.status !== "active" ? "Game over." : exchangeMode ? "Select rack tiles to exchange." : "Click, drag, or click a square to type.";
 }
 
 function renderGame() {
@@ -373,36 +392,131 @@ function focusCell(index, moveFocus = false) {
   if (moveFocus) cells[index].focus({preventScroll: true});
 }
 
-function placeTile(id, index, assigned) {
+function clearTyping() {
+  typingCursor = null;
+  typedStack.length = 0;
+}
+
+function nextEmptyIndex(index, dir, step = 1) {
+  const dr = dir === "V" ? step : 0;
+  const dc = dir === "H" ? step : 0;
+  let row = Math.floor(index / 15) + dr;
+  let col = (index % 15) + dc;
+  while (row >= 0 && row < 15 && col >= 0 && col < 15) {
+    const candidate = row * 15 + col;
+    if (game.board[row][col] === "." && !pending.has(candidate)) return candidate;
+    row += dr;
+    col += dc;
+  }
+  return null;
+}
+
+function advanceTypingCursor(fromIndex) {
+  if (!typingCursor) return;
+  const next = nextEmptyIndex(fromIndex, typingCursor.dir, 1);
+  typingCursor = {index: next, dir: typingCursor.dir};
+  if (next !== null) focusCell(next, true);
+}
+
+function findAvailableTile(letter) {
+  const used = usedTiles();
+  const natural = tiles.find((tile) => !used.has(tile.id) && tile.letter === letter);
+  if (natural) return {tile: natural, assigned: undefined};
+  const blank = tiles.find((tile) => !used.has(tile.id) && tile.letter === "?");
+  if (blank) return {tile: blank, assigned: letter};
+  return null;
+}
+
+function typeLetter(letter) {
+  if (!typingCursor || typingCursor.index === null || !canDrop(typingCursor.index)) return;
+  const match = findAvailableTile(letter);
+  if (!match) return;
+  const index = typingCursor.index;
+  pending.set(index, {
+    id: match.tile.id,
+    row: Math.floor(index / 15),
+    col: index % 15,
+    tile: match.tile.letter,
+    assigned: match.assigned,
+  });
+  selected = null;
+  typedStack.push(index);
+  advanceTypingCursor(index);
+  draftChanged();
+}
+
+function backspaceTyping() {
+  if (!typingCursor) return;
+  while (typedStack.length) {
+    const prev = typedStack.pop();
+    if (pending.delete(prev)) {
+      typingCursor = {index: prev, dir: typingCursor.dir};
+      focusCell(prev, true);
+      draftChanged();
+      return;
+    }
+  }
+  if (typingCursor.index === null) return;
+  const dr = typingCursor.dir === "V" ? -1 : 0;
+  const dc = typingCursor.dir === "H" ? -1 : 0;
+  let row = Math.floor(typingCursor.index / 15) + dr;
+  let col = (typingCursor.index % 15) + dc;
+  while (row >= 0 && row < 15 && col >= 0 && col < 15) {
+    const candidate = row * 15 + col;
+    if (pending.delete(candidate)) {
+      typingCursor = {index: candidate, dir: typingCursor.dir};
+      focusCell(candidate, true);
+      draftChanged();
+      return;
+    }
+    if (game.board[row][col] === ".") {
+      typingCursor = {index: candidate, dir: typingCursor.dir};
+      focusCell(candidate, true);
+      renderDraft();
+      return;
+    }
+    row += dr;
+    col += dc;
+  }
+}
+
+function placeTile(id, index, assigned, {advanceTyping = false} = {}) {
   if (!canDrop(index) || usedTiles().has(id)) return;
   const tile = tiles.find((item) => item.id === id);
   if (!tile) return;
   if (tile.letter === "?" && !assigned) {
-    blankTarget = {id, index};
+    blankTarget = {id, index, fromTyping: advanceTyping};
     $("blank-dialog").showModal();
     return;
   }
   pending.set(index, {id, row: Math.floor(index / 15), col: index % 15, tile: tile.letter, assigned});
   selected = null;
+  if (advanceTyping && typingCursor) {
+    typedStack.push(index);
+    advanceTypingCursor(index);
+  } else {
+    clearTyping();
+  }
   draftChanged();
 }
 
 function pickTile(id) {
   if (!editable() || (!exchangeMode && usedTiles().has(id))) return;
+  clearTyping();
   if (exchangeMode) {
     if (toExchange.has(id)) toExchange.delete(id);
     else toExchange.add(id);
   } else {
     selected = selected === id ? null : id;
   }
-  renderRack();
-  renderControls();
+  renderDraft();
 }
 
 function recall() {
   if (!exchangeMode) pending.clear();
   toExchange.clear();
   selected = null;
+  clearTyping();
   draftChanged();
 }
 
@@ -426,6 +540,7 @@ function dropTile(cell, source) {
     pending.delete(source.index);
     pending.set(index, {...draft, row: Math.floor(index / 15), col: index % 15});
     selected = null;
+    clearTyping();
     draftChanged();
   }
 }
@@ -448,13 +563,27 @@ function bindBoard() {
     focusCell(index);
     if (!editable() || exchangeMode) return;
     if (pending.get(index)?.tile === "?") {
+      clearTyping();
       blankTarget = {index, edit: true};
       $("remove-blank").hidden = false;
       $("blank-dialog").showModal();
+      renderDraft();
     } else if (pending.delete(index)) {
+      clearTyping();
       draftChanged();
     } else if (selected !== null) {
       placeTile(selected, index);
+    } else if (canDrop(index)) {
+      if (typingCursor?.index === index) {
+        typingCursor = {index, dir: typingCursor.dir === "H" ? "V" : "H"};
+      } else {
+        typingCursor = {index, dir: "H"};
+        typedStack.length = 0;
+      }
+      renderDraft();
+    } else if (typingCursor) {
+      clearTyping();
+      renderDraft();
     }
   });
   board.addEventListener("keydown", (event) => {
@@ -467,7 +596,48 @@ function bindBoard() {
     event.preventDefault();
     const [dr, dc] = offsets[event.key];
     const r = row + dr, c = col + dc;
-    if (r >= 0 && r < 15 && c >= 0 && c < 15) focusCell(r * 15 + c, true);
+    if (r >= 0 && r < 15 && c >= 0 && c < 15) {
+      const next = r * 15 + c;
+      focusCell(next, true);
+      if (typingCursor) {
+        if (canDrop(next)) typingCursor = {index: next, dir: typingCursor.dir};
+        else clearTyping();
+        renderDraft();
+      }
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    if (!typingCursor || !editable() || exchangeMode) return;
+    if (document.querySelector("dialog[open]")) return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    const tag = event.target?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    const onBoardOrBody = board.contains(event.target) || event.target === document.body;
+    if (/^[a-zA-Z]$/.test(event.key)) {
+      event.preventDefault();
+      typeLetter(event.key.toUpperCase());
+    } else if (event.key === "?") {
+      if (typingCursor.index === null || !canDrop(typingCursor.index)) return;
+      const used = usedTiles();
+      const blank = tiles.find((tile) => !used.has(tile.id) && tile.letter === "?");
+      if (!blank) return;
+      event.preventDefault();
+      placeTile(blank.id, typingCursor.index, undefined, {advanceTyping: true});
+    } else if (event.key === "Backspace") {
+      event.preventDefault();
+      backspaceTyping();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      clearTyping();
+      renderDraft();
+    } else if (event.key === " " && onBoardOrBody && typingCursor.index !== null) {
+      event.preventDefault();
+      typingCursor = {index: typingCursor.index, dir: typingCursor.dir === "H" ? "V" : "H"};
+      renderDraft();
+    } else if (event.key === "Enter" && onBoardOrBody) {
+      event.preventDefault();
+      if (validation?.valid) submitMove({type: "play", placements: placements()});
+    }
   });
   board.addEventListener("dragover", (event) => {
     const cell = event.target.closest(".board-cell");
@@ -625,6 +795,7 @@ function showHint(hint) {
   pending.clear();
   toExchange.clear();
   selected = null;
+  clearTyping();
   exchangeMode = hint.type === "exchange";
   if (hint.type === "play") {
     for (const cell of hinted) pending.set(cell.row * 15 + cell.col, cell);
@@ -752,8 +923,8 @@ function bindControls() {
         draftChanged();
         focusCell(target.index, true);
       } else if (target) {
-        placeTile(target.id, target.index, letter);
-        focusCell(target.index, true);
+        placeTile(target.id, target.index, letter, {advanceTyping: Boolean(target.fromTyping)});
+        if (!target.fromTyping) focusCell(target.index, true);
       }
     });
     $("blank-letters").append(choice);
@@ -787,6 +958,7 @@ function bindControls() {
     exchangeMode = !exchangeMode;
     toExchange.clear();
     selected = null;
+    clearTyping();
     actionHint = "";
     if (exchangeMode) cancelValidation();
     else checkDraft();
