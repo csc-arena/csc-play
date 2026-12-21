@@ -1,6 +1,9 @@
 name: Deploy to Cloud Run
 
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       service_name:
@@ -12,12 +15,19 @@ on:
         required: false
         default: asia-southeast1
 
+concurrency:
+  group: deploy-cloud-run
+  cancel-in-progress: false
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
+    env:
+      SERVICE_NAME: ${{ inputs.service_name || 'csc-play' }}
+      REGION: ${{ inputs.region || 'asia-southeast1' }}
 
     steps:
       - name: Checkout
@@ -33,24 +43,24 @@ jobs:
         uses: google-github-actions/setup-gcloud@v2
 
       - name: Configure Artifact Registry Docker auth
-        run: gcloud auth configure-docker "${{ inputs.region }}-docker.pkg.dev" --quiet
+        run: gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
 
       - name: Build and push container image
         env:
-          IMAGE: ${{ inputs.region }}-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/${{ secrets.GCP_ARTIFACT_REPO || 'csc-play' }}/${{ inputs.service_name }}:${{ github.sha }}
+          IMAGE: ${{ env.REGION }}-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/${{ secrets.GCP_ARTIFACT_REPO || 'csc-play' }}/${{ env.SERVICE_NAME }}:${{ github.sha }}
         run: |
           docker build -t "$IMAGE" .
           docker push "$IMAGE"
 
       - name: Deploy to Cloud Run
         env:
-          IMAGE: ${{ inputs.region }}-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/${{ secrets.GCP_ARTIFACT_REPO || 'csc-play' }}/${{ inputs.service_name }}:${{ github.sha }}
+          IMAGE: ${{ env.REGION }}-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/${{ secrets.GCP_ARTIFACT_REPO || 'csc-play' }}/${{ env.SERVICE_NAME }}:${{ github.sha }}
           GCS_LEXICON_BUCKET: ${{ secrets.GCS_LEXICON_BUCKET }}
           DATABASE_URL_SECRET: ${{ secrets.GCP_DATABASE_URL_SECRET || 'csc-play-database-url:latest' }}
         run: |
-          gcloud run deploy "${{ inputs.service_name }}" \
+          gcloud run deploy "${SERVICE_NAME}" \
             --image="$IMAGE" \
-            --region="${{ inputs.region }}" \
+            --region="${REGION}" \
             --platform=managed \
             --allow-unauthenticated \
             --min-instances=0 \
