@@ -250,6 +250,7 @@ function renderControls() {
   $("recall").disabled = !canPlay || !(exchangeMode ? toExchange.size : pending.size);
   $("shuffle").disabled = !canPlay || (exchangeMode ? tiles.length : tiles.length - pending.size) < 2;
   $("exchange").disabled = !canPlay || game.bag_count < 7;
+  $("exchange").title = game && game.bag_count < 7 ? "Exchange requires at least 7 tiles in the bag" : "";
   $("exchange").setAttribute("aria-pressed", String(exchangeMode));
   $("confirm-exchange").hidden = !exchangeMode;
   $("confirm-exchange").disabled = !canPlay || !toExchange.size;
@@ -737,10 +738,40 @@ function submitMove(data) {
   return submitTurn("move", "Engine thinking…", data);
 }
 
+function describeMove(move) {
+  const actor = move.player === "human" ? "You" : (game?.opponent_name || "Engine");
+  if (move.type === "play") {
+    const words = move.words.join(", ");
+    const at = move.coordinate ? " (" + move.coordinate + ")" : "";
+    return actor + " played " + words + at + " for " + move.score + " pts.";
+  }
+  if (move.type === "exchange") {
+    const count = move.exchange_count;
+    return actor + " exchanged " + count + (count === 1 ? " tile." : " tiles.");
+  }
+  if (move.type === "pass") return actor + " passed.";
+  return "";
+}
+
+function summarizeTurn(moves) {
+  if (!Array.isArray(moves) || !moves.length) return "";
+  const parts = [];
+  const [first, second] = moves;
+  if (first && (first.type === "exchange" || first.type === "pass")) parts.push(describeMove(first));
+  if (second) parts.push(describeMove(second));
+  else if (first && !parts.length) parts.push(describeMove(first));
+  return parts.filter(Boolean).join(" ");
+}
+
 function submitTurn(action, label, data = {}) {
   return perform(label, async () => {
     try {
-      setGame(await api(gamePath(action), {data: {...data, expected_turn: game.turn}}));
+      const response = await api(gamePath(action), {data: {...data, expected_turn: game.turn}});
+      setGame(response);
+      if (action === "move") {
+        actionHint = summarizeTurn(response.moves);
+        renderControls();
+      }
     } catch (error) {
       if (error.status !== 409 || error.game?.id !== game.id) throw error;
       setGame(error.game);
@@ -864,6 +895,10 @@ function bindControls() {
         const state = await api("/api/games", {data, signal: controller.signal});
         if (!dialog.open || controller.signal.aborted || setupRequest !== controller) return;
         setGame(state, true);
+        if (!state.human_goes_first && state.history.length) {
+          actionHint = describeMove(state.history[0]);
+          renderControls();
+        }
         dialog.close();
       } finally {
         if (dialog.open && setupRequest === controller) $("start").disabled = false;
@@ -924,6 +959,7 @@ function bindControls() {
     toExchange.clear();
     selected = null;
     clearTyping();
+    actionHint = "";
     if (exchangeMode) cancelValidation();
     else checkDraft();
     renderDraft();

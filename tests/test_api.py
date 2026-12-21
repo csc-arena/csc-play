@@ -197,7 +197,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(state["last_move"], cells)
         self.assertEqual(state["history"][0]["coordinate"], "8E")
         self.assertTrue(state["history"][0]["bingo"])
-        self.assertEqual([entry["score"] for entry in state["history"][-2:]], [20, 0])
+        self.assertEqual([entry["score"] for entry in state["history"][-2:]], [10, -10])
         self.assert_history_scores(state)
 
     def test_six_scoreless_turns_log_both_rack_deductions(self):

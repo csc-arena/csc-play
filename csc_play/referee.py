@@ -219,7 +219,7 @@ class Game:
             play = self.preview(move.placements, words)
             self.board, score, formed = play.board, play.score, play.words
             self.racks[seat] = "".join(sorted(play.leave + self.draw(7 - len(play.leave))))
-            self.scoreless_turns = 0
+            self.scoreless_turns = 0 if score > 0 else self.scoreless_turns + 1
             cells = [cell.record() for cell in sorted(move.placements)]
             record.update(coordinate=play.coordinate, bingo=play.bingo)
         elif move.type == "exchange":
@@ -241,7 +241,9 @@ class Game:
         adjustments = [0, 0]
         if move.type == "play" and not self.bag and not self.racks[seat]:
             self.reason = "played_out"
-            adjustments[seat] = 2 * points(self.racks[1 - seat])
+            opp_points = points(self.racks[1 - seat])
+            adjustments[seat] = opp_points
+            adjustments[1 - seat] = -opp_points
         elif self.scoreless_turns == 6:
             self.reason = "six_scoreless_turns"
             adjustments = [-points(rack) for rack in self.racks]

@@ -17,14 +17,14 @@ class RefereeTests(unittest.TestCase):
         self.assertEqual(vars(game), vars(Game(24, False)))
         self.assertEqual(game.player(game.seat), "engine")
 
-    def test_go_out_adds_twice_opponent_rack_value(self):
+    def test_go_out_transfers_opponent_rack_value_under_wespa(self):
         game = Game(24, False)
         game.bag, game.racks = "", ["AT", "?Q"]
         game.scores = [60, 85]
         turn = game.apply(play(7, 7, "AT"), {"AT"})
         self.assertEqual(turn["score"], 4)
-        self.assertEqual([entry["score"] for entry in game.history[1:]], [20, 0])
-        self.assertEqual(game.scores, [84, 85])
+        self.assertEqual([entry["score"] for entry in game.history[1:]], [10, -10])
+        self.assertEqual(game.scores, [74, 75])
         self.assertEqual((game.status, game.reason, game.winner), ("finished", "played_out", "human"))
 
     def test_six_scoreless_turns_deduct_both_racks(self):
@@ -40,16 +40,29 @@ class RefereeTests(unittest.TestCase):
         self.assertEqual([entry["score"] for entry in game.history[-2:]], [-11, -10])
         self.assertEqual(game.reason, "six_scoreless_turns")
 
-    def test_zero_point_blank_play_resets_scoreless_turns(self):
+    def test_zero_point_blank_play_increments_scoreless_turns(self):
         game = Game(24, True)
-        game.racks[0] = "??ABCDE"
+        game.bag = ""
+        game.racks = ["??ABCDE", "Q"]
+        game.scores = [30, 30]
         game.scoreless_turns = 5
         move = game.apply(play(7, 7, "at"), {"AT"})
         self.assertEqual(move["score"], 0)
         self.assertEqual(move["coordinate"], "8H")
         self.assertEqual(game.board[7][7:9], "at")
         self.assertEqual(move["placements"][0], {"row": 7, "col": 7, "tile": "?", "assigned": "A"})
-        self.assertEqual((game.scoreless_turns, game.status), (0, "active"))
+        self.assertEqual((game.scoreless_turns, game.status, game.reason), (6, "finished", "six_scoreless_turns"))
+        self.assertEqual([entry["score"] for entry in game.history[-2:]], [-10, -10])
+
+    def test_zero_point_blank_play_out_wins_over_six_scoreless_turns(self):
+        game = Game(24, True)
+        game.bag = ""
+        game.racks = ["??", "Q"]
+        game.scores = [20, 20]
+        game.scoreless_turns = 5
+        game.apply(play(7, 7, "at"), {"AT"})
+        self.assertEqual((game.status, game.reason, game.winner), ("finished", "played_out", "human"))
+        self.assertEqual(game.scores, [30, 10])
 
     def test_exchange_requires_seven_tiles_in_bag(self):
         game = Game(24, True)
@@ -62,6 +75,8 @@ class RefereeTests(unittest.TestCase):
         self.assertEqual(move["exchange_count"], 1)
         self.assertEqual((len(game.bag), game.racks[0], game.scoreless_turns), (7, "AB", 1))
         self.assertEqual(Counter(game.bag), Counter("ABBBBBB"))
+        self.assertEqual(game.seat, 1)
+        self.assertEqual(game.player(game.seat), "engine")
 
     def test_crosswords_get_premiums_and_must_be_valid(self):
         board = list(EMPTY)
