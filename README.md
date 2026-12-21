@@ -64,6 +64,15 @@ REGION=asia-southeast1 \
 ./deploy/cloud-run.sh
 ```
 
+### Updating pinned engine binaries
+
+`Dockerfile` compiles `csc-engine` and `greedy-engine` from pinned commit SHAs
+(`CSC_ENGINE_REF` in `csc-arena/csc-engine` and `CSC_ARENA_REF` in
+`csc-arena/csc-arena`). Changes to `csc-play` deploy automatically on the next
+**Deploy to Cloud Run** run; when `engine.cpp` or `greedy_engine.cpp` changes
+upstream, bump the corresponding `ARG` SHA in `Dockerfile` and re-run the
+workflow.
+
 Local Docker test (mounting a local `csw24.txt` read-only):
 
 ```sh
