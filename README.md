@@ -89,7 +89,7 @@ docker run --rm -p 127.0.0.1:8080:8080 \
 | `GET /api/health` | Runtime readiness |
 | `GET /api/opponents` | Configured opponents and their availability |
 | `GET /api/games` | Recent game summaries |
-| `POST /api/games` | Create with `opponent_id`, `human_goes_first` (boolean or `"random"`), optional integer `seed`, and optional `time_limit_minutes` (5, 10, 15, 20, or 25; omit for no timer) |
+| `POST /api/games` | Create with `opponent_id`, `human_goes_first` (boolean or `"random"`), optional integer `seed`, and optional `time_limit_minutes` (5, 10, 15, 20, or 25; default 25) |
 | `GET /api/games/{id}` | Game state, including human rack, board, unseen tile counts, and history |
 | `POST /api/games/{id}/validate` | Preview `placements` without changing the game |
 | `POST /api/games/{id}/move` | Apply a `play`, `exchange`, or `pass` and return state plus the moves played |
@@ -108,7 +108,7 @@ per-user isolation; only expose it to audiences that can share the same games.
 
 `time_limit_minutes` gives each player their own clock. Only the player to move
 loses time, and the human clock keeps running while the page is closed. State
-includes `clock` (`null` for untimed games) with `minutes` and `remaining_ms` for
+includes `clock` (`null` for games created before timers) with `minutes` and `remaining_ms` for
 `human` and `engine`; negative values are overtime. WESPA rules apply: 10 points
 per minute or part minute of overtime, deducted when the game ends, and a loss at
 10 minutes over. An engine failure does not cost the human any time.

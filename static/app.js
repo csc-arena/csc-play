@@ -879,7 +879,7 @@ async function setupGame(again = false) {
   const preferred = again ? game.opponent_id : select.value || game?.opponent_id || "csc-fast";
   if (again) {
     $("new-form").elements.first.value = String(game.human_goes_first);
-    $("new-form").elements.minutes.value = String(game.clock?.minutes ?? "");
+    $("new-form").elements.minutes.value = String(game.clock?.minutes ?? 25);
   }
   $("new-status").textContent = "Loading opponents…";
   $("start").disabled = true;
@@ -955,7 +955,7 @@ function bindControls() {
     const dialog = $("new-dialog");
     const controller = setupRequest;
     const data = {opponent_id: $("opponent").value, human_goes_first: first === "random" ? first : first === "true",
-      time_limit_minutes: Number(event.currentTarget.elements.minutes.value) || null};
+      time_limit_minutes: Number(event.currentTarget.elements.minutes.value)};
     $("start").disabled = true;
     $("new-status").textContent = first === "false" ? "Waiting for the engine to open…" : "Setting up your game…";
     perform(first === "false" ? "Engine thinking…" : "Starting game…", async () => {

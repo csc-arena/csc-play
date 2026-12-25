@@ -188,16 +188,15 @@ class PlayApp:
         seed = data.get("seed", secrets.randbits(32))
         if type(seed) is not int or not 0 <= seed < 2**32:
             raise APIError(400, "Seed must be an integer from 0 to 4294967295")
-        minutes = data.get("time_limit_minutes")
-        if minutes is not None and (type(minutes) is not int or minutes not in TIME_LIMITS):
-            raise APIError(400, "time_limit_minutes must be 5, 10, 15, 20, 25, or null")
+        minutes = data.get("time_limit_minutes", TIME_LIMITS[-1])
+        if type(minutes) is not int or minutes not in TIME_LIMITS:
+            raise APIError(400, "time_limit_minutes must be 5, 10, 15, 20, or 25")
         words = self.words()
         engine = self.opponents[opponent_id]
         if not engine.available:
             raise APIError(503, "The opponent engine is not available")
         game = Game(seed, goes_first)
-        if minutes is not None:
-            game.start_clock(minutes, time.time())
+        game.start_clock(minutes, time.time())
         if not goes_first:
             self.engine_turn(opponent_id, game, words)
         return state(self.store.create(opponent_id, engine.name, game))
