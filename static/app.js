@@ -42,6 +42,7 @@ let highlightedDrop = null;
 let touchDrag = null;
 let setupRequest = null;
 let ignoreTouchClick = 0;
+const touchOnly = matchMedia("(hover: none) and (pointer: coarse)");
 let clockSyncedAt = 0;
 let engineStartedAt = null;
 let nextForfeitCheck = 0;
@@ -268,7 +269,7 @@ function renderControls() {
   $("recent-open").disabled = !!busy;
   $("play-again").disabled = !!busy;
 
-  let text = "Select a tile or click a board square to type.";
+  let text = touchOnly.matches ? "Tap a tile, then tap a square." : "Select a tile or click a board square to type.";
   let previewState = "";
   if (busy) text = busy;
   else if (exchangeMode) {
@@ -284,7 +285,7 @@ function renderControls() {
     previewState = "invalid";
   } else if (actionHint) text = actionHint;
   else if (game && game.status !== "active") text = "This game has ended.";
-  else if (typingCursor) {
+  else if (typingCursor && !touchOnly.matches) {
     text = typingCursor.dir === "V"
       ? "Typing vertically — click square again for horizontal."
       : "Typing horizontally — click square again for vertical.";
@@ -295,7 +296,8 @@ function renderControls() {
   }
   $("preview").dataset.state = previewState;
   $("rack-help").textContent = !game ? "Start a game to draw your tiles." :
-    game.status !== "active" ? "Game over." : exchangeMode ? "Select rack tiles to exchange." : "Click, drag, or click a square to type.";
+    game.status !== "active" ? "Game over." : exchangeMode ? "Select rack tiles to exchange." :
+    touchOnly.matches ? "Tap or drag tiles to the board." : "Click, drag, or click a square to type.";
 }
 
 function remainingTime() {

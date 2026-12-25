@@ -218,9 +218,23 @@ dialog::backdrop { background: #152b2390; }
   .action-row button { min-height: 35px; padding-inline: 6px; font-size: .8rem; }
   .footer { padding-block: 5px; }
 }
+@media (min-width: 781px) and (max-height: 600px) {
+  .workspace { grid-template-areas: "board score" "details details"; grid-template-rows: auto; }
+  .scoreboard { position: sticky; top: 8px; }
+}
 @media (max-width: 780px) {
   .shell { width: min(590px, calc(100% - 22px)); }
-  .workspace { grid-template-columns: minmax(0, 1fr); grid-template-areas: "score" "board" "details"; grid-template-rows: auto; gap: 9px; }
+  html { scroll-padding-top: 76px; }
+  .workspace { display: flex; flex-direction: column; align-items: stretch; gap: 9px; }
+  .scoreboard { display: contents; }
+  .players {
+    position: sticky; top: 0; z-index: 2; margin: 0; padding: 6px;
+    border: 1px solid var(--line); border-radius: 0 0 11px 11px; background: var(--paper);
+  }
+  .player { grid-template-columns: 1fr auto; align-items: baseline; padding: 5px 9px; }
+  .player span { grid-column: 1 / -1; }
+  .player strong { font-size: 1.32rem; }
+  .facts, .clock-status { margin-top: 0; }
   .inspectors { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
   .intro { margin: 16px 0 12px; }
   .panel { padding: 10px; }
@@ -237,10 +251,6 @@ dialog::backdrop { background: #152b2390; }
   .intro > p:last-child { display: none; }
   .inspectors { grid-template-columns: minmax(0, 1fr); }
   .rack-area { margin-top: 10px; }
-  .players { margin-top: 7px; }
-  .player { padding: 6px 8px; }
-  .player strong { font-size: 1.32rem; }
-  .facts { margin-top: 6px; }
   .action-row { flex-wrap: nowrap; gap: 3px; }
   .action-row button { flex: 1 1 auto; min-height: 36px; padding-inline: 2px; font-size: .74rem; white-space: nowrap; }
   .play-row { flex-wrap: nowrap; }
