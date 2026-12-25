@@ -47,10 +47,11 @@
           <span id="turn-status" class="turn" role="status">Ready to play</span>
         </div>
         <div class="players">
-          <div class="player" id="human-player"><span>You</span><strong id="human-score">—</strong></div>
-          <div class="player" id="engine-player"><span id="opponent-name">Engine</span><strong id="engine-score">—</strong></div>
+          <div class="player" id="human-player"><span>You</span><strong id="human-score">—</strong><div id="human-clock" class="clock" role="timer" aria-label="Your clock" hidden></div></div>
+          <div class="player" id="engine-player"><span id="opponent-name">Engine</span><strong id="engine-score">—</strong><div id="engine-clock" class="clock" role="timer" aria-label="Engine clock" hidden></div></div>
         </div>
         <div class="facts"><span><strong id="bag-count">—</strong> in bag</span><span><strong id="scoreless-count">—</strong> scoreless turns</span></div>
+        <p id="clock-status" class="clock-status" role="status"></p>
       </section>
 
       <section class="panel board-panel" aria-labelledby="board-title">
@@ -123,6 +124,18 @@
           <label><input type="radio" name="first" value="false"> Engine</label>
           <label><input type="radio" name="first" value="random"> Random</label>
         </div>
+      </fieldset>
+      <fieldset>
+        <legend>Time per player</legend>
+        <div class="choices">
+          <label><input type="radio" name="minutes" value="5"> 5 min</label>
+          <label><input type="radio" name="minutes" value="10"> 10 min</label>
+          <label><input type="radio" name="minutes" value="15"> 15 min</label>
+          <label><input type="radio" name="minutes" value="20"> 20 min</label>
+          <label><input type="radio" name="minutes" value="25" checked> 25 min</label>
+          <label><input type="radio" name="minutes" value=""> No timer</label>
+        </div>
+        <p class="dialog-status">Overtime costs 10 points a minute. At 10 minutes over, you lose.</p>
       </fieldset>
       <p id="new-status" class="dialog-status" role="status"></p>
       <button id="start" class="primary" type="submit" disabled>Start Game</button>

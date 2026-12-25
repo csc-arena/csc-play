@@ -8,6 +8,50 @@ def play(row, col, letters):
     return Move("play", tuple(Placement(row, col + i, tile) for i, tile in enumerate(letters)))
 
 
+class ClockTests(unittest.TestCase):
+    def game(self, scores=(0, 0), minutes=5):
+        game = Game(24, True)
+        game.scores = list(scores)
+        game.start_clock(minutes, 1000)
+        return game
+
+    def test_only_the_player_to_move_loses_time(self):
+        game = self.game()
+        game.stop_clock(1020)
+        game.apply(Move("pass"), set())
+        self.assertEqual((game.remaining(0, 1050), game.remaining(1, 1050)), (280, 270))
+
+    def test_overtime_penalty_rounds_up_and_can_change_the_winner(self):
+        for used, penalty in ((300.9, 0), (301, 10), (360, 10), (361, 20)):
+            with self.subTest(used=used):
+                game = self.game((60, 65))
+                game.bag, game.racks = "", ["AT", "E"]
+                game.stop_clock(1000 + used)
+                game.apply(play(7, 7, "AT"), {"AT"})
+                self.assertEqual(game.scores, [65 - penalty, 64])
+                self.assertEqual(game.winner, "engine" if penalty else "human")
+                self.assertEqual([entry["score"] for entry in game.history if entry.get("reason") == "overtime"],
+                                 [-penalty] if penalty else [])
+
+    def test_ten_minutes_over_forfeits_under_wespa_scoring(self):
+        for scores, final in (((250, 400), [150, 400]), ((400, 250), [150, 250]), ((0, 30), [0, 130])):
+            with self.subTest(scores=scores):
+                game = self.game(scores)
+                game.check_clock(1899.9)
+                self.assertEqual(game.status, "active")
+                game.check_clock(5000)
+                self.assertEqual((game.status, game.reason, game.winner), ("finished", "time_forfeit", "engine"))
+                self.assertEqual(game.scores, final)
+                self.assertEqual(sum(entry["score"] for entry in game.history), sum(final) - sum(scores))
+                self.assertEqual(game.remaining(0, 9000), -600)
+
+    def test_engine_budget_shrinks_with_the_clock(self):
+        game = self.game()
+        self.assertLess(game.engine_seconds(1000) * 12, 300)
+        self.assertEqual(game.engine_seconds(1301), 0)
+        self.assertEqual(self.game(minutes=25).engine_seconds(1000), 30)
+
+
 class RefereeTests(unittest.TestCase):
     def test_initial_tiles_and_seed(self):
         game = Game(24, False)

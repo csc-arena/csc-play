@@ -1,5 +1,5 @@
 FROM gcc:14-bookworm AS engines
-ARG CSC_ENGINE_REF=1547dc3671f7c6741d5bedcc6cd5b477fb91f9e9
+ARG CSC_ENGINE_REF=cf4a161076658f3252f3e3c75255c4796522fb9b
 ARG CSC_ARENA_REF=7fc3ad688a8ba90f8ea1164849a99698d8b99688
 WORKDIR /src
 RUN curl -fsSL "https://raw.githubusercontent.com/csc-arena/csc-engine/${CSC_ENGINE_REF}/engine.cpp" -o engine.cpp \

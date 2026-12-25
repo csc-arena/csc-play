@@ -14,6 +14,7 @@ const PREMIUM = {
   t: ["tl", "Triple letter"], d: ["dl", "Double letter"],
 };
 const ID_KEY = "csc-play-game";
+const OVERTIME_LIMIT = 10 * 60 * 1000;
 const $ = (id) => document.getElementById(id);
 const board = $("board");
 const rack = $("rack");
@@ -41,6 +42,9 @@ let highlightedDrop = null;
 let touchDrag = null;
 let setupRequest = null;
 let ignoreTouchClick = 0;
+let clockSyncedAt = 0;
+let engineStartedAt = null;
+let nextForfeitCheck = 0;
 
 function node(tag, className, text) {
   const item = document.createElement(tag);
@@ -117,6 +121,9 @@ const validHistory = (row) => row && ["play", "pass", "exchange", "adjustment", 
   optionalString(row.coordinate) && optionalString(row.tiles) && optionalString(row.reason) &&
   (row.type !== "exchange" || Number.isInteger(row.exchange_count));
 
+const validClock = (clock) => clock == null || (Number.isInteger(clock.minutes) &&
+  Number.isInteger(clock.remaining_ms?.human) && Number.isInteger(clock.remaining_ms?.engine));
+
 function gamePath(action = "") {
   return "/api/games/" + game.id + (action ? "/" + action : "");
 }
@@ -155,8 +162,9 @@ function setGame(state, resetFocus = false) {
     Number.isInteger(state.bag_count) && Number.isInteger(state.opponent_rack_count) && Number.isInteger(state.scoreless_turns) &&
     state.unseen_tile_counts && [...LETTERS].every((tile) => Number.isInteger(state.unseen_tile_counts[tile])) &&
     (state.status !== "active" || (Number.isInteger(state.turn) && ["human", "engine"].includes(state.current_player))) &&
-    Array.isArray(state.history) && state.history.every(validHistory) && validCells(state.last_move));
+    Array.isArray(state.history) && state.history.every(validHistory) && validCells(state.last_move) && validClock(state.clock));
   game = state;
+  clockSyncedAt = Date.now();
   if (resetFocus) focusCell(112);
   tiles = Array.from(game.human_rack, (letter, id) => ({letter, id}));
   pending.clear();
@@ -290,7 +298,48 @@ function renderControls() {
     game.status !== "active" ? "Game over." : exchangeMode ? "Select rack tiles to exchange." : "Click, drag, or click a square to type.";
 }
 
+function remainingTime() {
+  const {human, engine} = game.clock.remaining_ms;
+  if (game.status !== "active") return {human, engine};
+  const now = Date.now();
+  const humanElapsed = Math.max(0, (engineStartedAt ?? now) - clockSyncedAt);
+  const engineElapsed = engineStartedAt === null ? 0 : Math.max(0, now - engineStartedAt);
+  return {human: human - humanElapsed, engine: engine - engineElapsed};
+}
+
+function formatClock(ms) {
+  const seconds = ms > 0 ? Math.ceil(ms / 1000) : Math.floor(-ms / 1000);
+  return (ms < 0 && seconds ? "−" : "") + Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+}
+
+function renderClocks() {
+  const remaining = game?.clock ? remainingTime() : null;
+  for (const player of ["human", "engine"]) {
+    const clock = $(player + "-clock");
+    clock.hidden = !remaining;
+    if (!remaining) continue;
+    clock.textContent = formatClock(remaining[player]);
+    clock.classList.toggle("low", remaining[player] <= 60000);
+  }
+  let status = "";
+  if (remaining && game.status === "active") {
+    const overtime = Math.floor(-remaining.human / 1000);
+    if (overtime > 0) status = "Overtime: −" + Math.ceil(overtime / 60) * 10 + " points at the end of the game.";
+    else if (remaining.human <= 60000) status = "Less than a minute left.";
+  }
+  if ($("clock-status").textContent !== status) $("clock-status").textContent = status;
+  return remaining;
+}
+
+function tickClock() {
+  const remaining = renderClocks();
+  if (!remaining || game.status !== "active" || busy || remaining.human > -OVERTIME_LIMIT || Date.now() < nextForfeitCheck) return;
+  nextForfeitCheck = Date.now() + 5000;
+  perform("Time is up…", async () => setGame(await api(gamePath())));
+}
+
 function renderGame() {
+  renderClocks();
   const active = game?.status === "active";
   $("turn-status").textContent = busy === "Engine thinking…" ? busy :
     (active ? "Turn " + game.turn + " · " + (game.current_player === "human" ? "Your turn" : "Engine") :
@@ -305,7 +354,7 @@ function renderGame() {
   $("game-over").hidden = !game || active;
   if (game && !active) {
     $("result-title").textContent = game.winner === "human" ? "You won!" : (game.winner ? game.opponent_name + " won" : "It’s a tie");
-    const reason = {resignation: "Resigned", played_out: "Played out", six_scoreless_turns: "Six scoreless turns"}[game.reason];
+    const reason = {resignation: "Resigned", played_out: "Played out", six_scoreless_turns: "Six scoreless turns", time_forfeit: "Lost on time"}[game.reason];
     $("result-summary").textContent = "Final score: " + game.scores.human + "–" + game.scores.engine + (reason ? " · " + reason : "");
   }
   const history = game?.history ?? [];
@@ -319,7 +368,8 @@ function renderGame() {
     const detail = {
       play: [move.coordinate, move.words.join(", "), blanks.length ? "Blank: " + blanks.join(", ") : ""].filter(Boolean).join(" · "),
       pass: "Pass", exchange: "Exchanged " + (move.tiles || move.exchange_count + (move.exchange_count === 1 ? " tile" : " tiles")),
-      adjustment: move.reason === "played_out" ? "Play-out rack adjustment" : "Six scoreless turns · rack deduction",
+      adjustment: {played_out: "Play-out rack adjustment", overtime: "Overtime penalty", time_forfeit: "Time forfeit adjustment"}[move.reason] ||
+        "Six scoreless turns · rack deduction",
       resign: "Resigned",
     }[move.type];
     const detailNode = node("span", "history-move muted", detail);
@@ -765,6 +815,7 @@ function summarizeTurn(moves) {
 
 function submitTurn(action, label, data = {}) {
   return perform(label, async () => {
+    if (action === "move") engineStartedAt = Date.now();
     try {
       const response = await api(gamePath(action), {data: {...data, expected_turn: game.turn}});
       setGame(response);
@@ -773,11 +824,24 @@ function submitTurn(action, label, data = {}) {
         renderControls();
       }
     } catch (error) {
-      if (error.status !== 409 || error.game?.id !== game.id) throw error;
+      if (error.status !== 409 || error.game?.id !== game.id) {
+        await syncClock();
+        throw error;
+      }
       setGame(error.game);
       showNotice(error.message);
+    } finally {
+      engineStartedAt = null;
     }
   });
+}
+
+async function syncClock() {
+  if (!game.clock) return;
+  const latest = await api(gamePath()).catch(() => null);
+  if (!latest?.clock || latest.turn !== game.turn || !validClock(latest.clock)) return;
+  game.clock = latest.clock;
+  clockSyncedAt = Date.now();
 }
 
 function showHint(hint) {
@@ -813,7 +877,10 @@ async function setupGame(again = false) {
   const dialog = $("new-dialog");
   const select = $("opponent");
   const preferred = again ? game.opponent_id : select.value || game?.opponent_id || "csc-fast";
-  if (again) $("new-form").elements.first.value = String(game.human_goes_first);
+  if (again) {
+    $("new-form").elements.first.value = String(game.human_goes_first);
+    $("new-form").elements.minutes.value = String(game.clock?.minutes ?? "");
+  }
   $("new-status").textContent = "Loading opponents…";
   $("start").disabled = true;
   select.disabled = true;
@@ -887,7 +954,8 @@ function bindControls() {
     const first = event.currentTarget.elements.first.value;
     const dialog = $("new-dialog");
     const controller = setupRequest;
-    const data = {opponent_id: $("opponent").value, human_goes_first: first === "random" ? first : first === "true"};
+    const data = {opponent_id: $("opponent").value, human_goes_first: first === "random" ? first : first === "true",
+      time_limit_minutes: Number(event.currentTarget.elements.minutes.value) || null};
     $("start").disabled = true;
     $("new-status").textContent = first === "false" ? "Waiting for the engine to open…" : "Setting up your game…";
     perform(first === "false" ? "Engine thinking…" : "Starting game…", async () => {
@@ -984,6 +1052,7 @@ bindBoard();
 bindRack();
 bindControls();
 renderGame();
+setInterval(tickClock, 250);
 
 const previous = savedGameId();
 if (previous && /^[0-9a-f]{32}$/.test(previous)) {
