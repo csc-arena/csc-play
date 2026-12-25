@@ -83,8 +83,12 @@ class StoreTests(unittest.TestCase):
         init_calls = []
 
         class FakePool:
-            def __init__(self, dsn, *, min_size, max_size, open):
-                init_calls.append((dsn, min_size, max_size, open))
+            def __init__(self, dsn, *, min_size, max_size, open, check):
+                init_calls.append((dsn, min_size, max_size, open, check))
+
+            @staticmethod
+            def check_connection(conn):
+                pass
 
             @contextmanager
             def connection(self):
@@ -97,7 +101,8 @@ class StoreTests(unittest.TestCase):
         with mock.patch.dict(sys.modules, {"psycopg_pool": fake_module}):
             store = open_store(database_url="postgresql://user:pass@host/db?sslmode=require")
             self.assertIsInstance(store, PostgresStore)
-            self.assertEqual(init_calls, [("postgresql://user:pass@host/db?sslmode=require", 0, 8, True)])
+            self.assertEqual(init_calls, [("postgresql://user:pass@host/db?sslmode=require", 0, 8, True,
+                                           FakePool.check_connection)])
             saved = store.create("csc-fast", "CSC Fast", Game(7, True))
             self.assertEqual(saved.version, 0)
             loaded = store.get(saved.id)
