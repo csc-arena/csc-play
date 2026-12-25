@@ -1,5 +1,8 @@
 import io
 import json
+import os
+import signal
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,7 +10,7 @@ from unittest.mock import patch
 from wsgiref.util import setup_testing_defaults
 from wsgiref.validate import validator
 
-from csc_play.adapters import EngineError, parse_move
+from csc_play.adapters import AkuruEngine, EngineError, parse_move
 from csc_play.app import PlayApp
 from csc_play.referee import EMPTY
 
@@ -64,12 +67,15 @@ class ApiTests(unittest.TestCase):
         self.assertTrue(health["dictionary_ready"])
         code, opponents = self.get("/api/opponents")
         self.assertEqual(code, 200)
-        self.assertEqual(opponents["opponents"], [
+        self.assertEqual(opponents["opponents"][:4], [
             {"id": "csc-baseline", "name": "CSC Baseline", "available": True},
             {"id": "csc-fast", "name": "CSC Fast", "available": True},
             {"id": "csc-standard", "name": "CSC Standard", "available": True},
             {"id": "csc-deep", "name": "CSC Deep", "available": True},
         ])
+        self.assertEqual(opponents["opponents"][4]["id"], "akuru")
+        self.assertEqual(opponents["opponents"][4]["name"], "Akuru")
+        self.assertEqual(opponents["opponents"][4]["available"], self.app.opponents["akuru"].available)
         self.assertEqual(self.get("/api/games"), (200, {"games": []}))
 
     def test_engine_opens_for_each_real_opponent_and_replies_to_pass(self):
@@ -315,3 +321,73 @@ class EngineProtocolTests(unittest.TestCase):
         self.assertEqual(parse_move("P 0 0 H -", board).type, "pass")
         with self.assertRaisesRegex(EngineError, "Invalid engine placement"):
             parse_move("M 7 7 H A.", board)
+
+    def test_akuru_unavailable_when_required_files_missing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dawg = root / "csw24.dawg"
+            gaddag = root / "csw24.gaddag"
+            engine = AkuruEngine("Akuru", (sys.executable,), required_files=(dawg, gaddag))
+            self.assertFalse(engine.available)
+            dawg.write_bytes(b"x")
+            self.assertFalse(engine.available)
+            gaddag.write_bytes(b"y")
+            self.assertTrue(engine.available)
+            engine.close()
+
+    def test_akuru_persistent_worker_reuses_process_and_sends_scores(self):
+        script = (
+            "import os, sys\n"
+            "log = sys.argv[1]\n"
+            "while True:\n"
+            "    header = sys.stdin.readline()\n"
+            "    if not header:\n"
+            "        break\n"
+            "    rows = [sys.stdin.readline().strip() for _ in range(15)]\n"
+            "    with open(log, 'a') as f:\n"
+            "        f.write(f'{os.getpid()}|{header.strip()}|{len(rows)}\\n')\n"
+            "    sys.stdout.write('P 0 0 H - 0\\n')\n"
+            "    sys.stdout.flush()\n"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "calls.log"
+            engine = AkuruEngine("Akuru", (sys.executable, "-c", script, str(log)), max_workers=1)
+            self.addCleanup(engine.close)
+            m1 = engine.move(list(EMPTY), "AEINRST", 86, "ABC", seed=42, turn=0, seat=0,
+                             own_score=10, opp_score=25, scoreless_turns=0)
+            m2 = engine.move(list(EMPTY), "AEINRST", 80, "DEF", seed=42, turn=2, seat=1,
+                             own_score=55, opp_score=40, scoreless_turns=5)
+            self.assertEqual((m1.type, m2.type), ("pass", "pass"))
+            lines = log.read_text().splitlines()
+            self.assertEqual(len(lines), 2)
+            pid1, hdr1, rows1 = lines[0].split("|")
+            pid2, hdr2, rows2 = lines[1].split("|")
+            self.assertEqual(pid1, pid2)
+            self.assertEqual(hdr1, "42 0 0 10 25 86 AEINRST ABC 0")
+            self.assertEqual(hdr2, "42 2 1 55 40 80 AEINRST DEF 5")
+            self.assertEqual((rows1, rows2), ("15", "15"))
+
+            # Simulate an idle worker dying between moves; next move should respawn cleanly.
+            os.killpg(int(pid1), signal.SIGKILL)
+            m3 = engine.move(list(EMPTY), "AEINRST", 70, "GHI", seed=42, turn=4, seat=0, own_score=60, opp_score=50)
+            self.assertEqual(m3.type, "pass")
+            pid3 = log.read_text().splitlines()[2].split("|")[0]
+            self.assertNotEqual(pid1, pid3)
+
+    def test_health_stays_ready_when_akuru_files_missing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "bin").mkdir()
+            for name in ("csc-engine", "greedy-engine"):
+                binary = root / "bin" / name
+                binary.write_text("#!/bin/sh\n")
+                binary.chmod(0o700)
+            words = root / "csw24.txt"
+            words.write_text("AA\nAB\n")
+            app = PlayApp(runtime=root, db_path=root / "games.db", word_list=words)
+            code, health = request(app, "GET", "/api/health")
+            self.assertEqual(code, 200, health)
+            self.assertEqual(health["status"], "ready")
+            akuru = next(e for e in health["opponents"] if e["id"] == "akuru")
+            self.assertFalse(akuru["available"])
+            self.assertEqual(request(app, "POST", "/api/games", {"opponent_id": "akuru"})[0], 503)

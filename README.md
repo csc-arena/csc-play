@@ -28,9 +28,9 @@ PostgreSQL storage instead of local SQLite, and `CSC_PLAY_MAX_ENGINE_SLOTS`
 
 ## Deploy on Google Cloud Run + Neon
 
-The repository includes a multi-stage `Dockerfile` (building `csc-engine` and
-`greedy-engine` statically into `/csc-runtime/bin/` and serving `csc_play.app:app`
-with Gunicorn), a keyless GitHub Actions workflow at
+The repository includes a multi-stage `Dockerfile` (building `csc-engine`,
+`greedy-engine`, and `akuru-engine` statically into `/csc-runtime/bin/` and
+serving `csc_play.app:app` with Gunicorn), a keyless GitHub Actions workflow at
 `.github/workflows/deploy-cloud-run.yml` (using Workload Identity Federation),
 a one-time GCP bootstrap script at `deploy/setup-wif.sh`, and a direct deploy
 script at `deploy/cloud-run.sh`.
@@ -38,7 +38,11 @@ script at `deploy/cloud-run.sh`.
 1. **Create a Neon PostgreSQL database** at https://neon.tech in a region close to
    your Cloud Run region and copy its **pooled** `DATABASE_URL` connection string.
 2. **Upload your authorized `csw24.txt`** to a private Google Cloud Storage bucket
-   (never committed to Git or baked into the Docker image).
+   (never committed to Git or baked into the Docker image). To enable the
+   **Akuru** opponent, also upload `csw24.dawg` and `csw24.gaddag` built from
+   the exact same word list alongside `csw24.txt` in that bucket (mounted at
+   `/data`). If `csw24.dawg` or `csw24.gaddag` is absent, Akuru shows as
+   unavailable and the four CSC opponents continue working normally.
 3. **Bootstrap keyless GitHub Actions (Workload Identity Federation)** once from
    Google Cloud Shell (https://shell.cloud.google.com):
 
@@ -66,12 +70,21 @@ REGION=asia-southeast1 \
 
 ### Updating pinned engine binaries
 
-`Dockerfile` compiles `csc-engine` and `greedy-engine` from pinned commit SHAs
-(`CSC_ENGINE_REF` in `csc-arena/csc-engine` and `CSC_ARENA_REF` in
-`csc-arena/csc-arena`). Changes to `csc-play` deploy automatically on the next
-**Deploy to Cloud Run** run; when `engine.cpp` or `greedy_engine.cpp` changes
+`Dockerfile` compiles `csc-engine`, `greedy-engine`, and `akuru-engine` from
+pinned commit SHAs (`CSC_ENGINE_REF` in `csc-arena/csc-engine`,
+`CSC_ARENA_REF` in `csc-arena/csc-arena`, `QUACKLE_REF` in `quackle/quackle`,
+and `AKURU_REF` in `raditha-codev/akuru`). Changes to `csc-play` deploy
+automatically on the next **Deploy to Cloud Run** run; when an engine changes
 upstream, bump the corresponding `ARG` SHA in `Dockerfile` and re-run the
 workflow.
+
+`akuru-engine` runs as a persistent subprocess pool (up to
+`CSC_PLAY_MAX_ENGINE_SLOTS` workers) so it loads the DAWG, GADDAG, and strategy
+tables once rather than per move. It applies an internal per-move safeguard
+(`CSC_PLAY_AKURU_MAX_MOVE_MS`, default `30000` ms) to avoid hitting adapter or
+HTTP request timeouts during deep endgame searches; this is an engine safeguard,
+not a per-move game clock rule. Override Akuru asset paths with
+`CSC_PLAY_AKURU_DATA_DIR`, `CSC_PLAY_AKURU_DAWG`, and `CSC_PLAY_AKURU_GADDAG`.
 
 Local Docker test (mounting a local `csw24.txt` read-only):
 
@@ -117,7 +130,7 @@ minutes over. An engine failure does not cost the human any time.
 ## Add an opponent
 
 Set `CSC_EXTRA_ENGINES_JSON` to an object keyed by opponent ID, for example
-`{"akuru":{"name":"Akuru","command":["/absolute/path/to/akuru-wrapper"]}}`.
+`{"custom-bot":{"name":"Custom Bot","command":["/absolute/path/to/bot-wrapper"]}}`.
 Only configure trusted executables; commands are never taken from API requests.
 The executable reads `BAG_COUNT RACK_OR_DASH UNSEEN_OR_DASH` and 15 board
 rows on stdin. It writes one flushed line to stdout:
