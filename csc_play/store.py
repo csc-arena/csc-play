@@ -84,7 +84,9 @@ class PostgresStore:
             from psycopg_pool import ConnectionPool
         except ImportError as exc:
             raise RuntimeError("psycopg_pool is required when DATABASE_URL is set") from exc
-        self.pool = ConnectionPool(dsn, min_size=min_size, max_size=max_size, open=True)
+        # An idle database can close pooled connections, so test each one before use.
+        self.pool = ConnectionPool(dsn, min_size=min_size, max_size=max_size, open=True,
+                                   check=ConnectionPool.check_connection)
         with self.pool.connection() as conn, conn.cursor() as cur:
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS games (

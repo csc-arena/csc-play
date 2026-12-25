@@ -154,7 +154,7 @@ button.rack-tile:disabled { opacity: .77; }
 .action-row button { padding-inline: 9px; font-size: .86rem; }
 
 .empty, .tracker-note { margin-top: 9px; font-size: .83rem; }
-.history { max-height: 308px; overflow: auto; margin: 8px 0 0; padding: 0; list-style: none; }
+.history { max-height: 308px; overflow: auto; margin: 8px 0 0; padding: 0 12px 0 0; list-style: none; }
 .history:empty { margin: 0; }
 .history li { display: grid; grid-template-columns: 27px minmax(0, 1fr) auto; gap: 7px; padding: 7px 0; border-top: 1px solid var(--line); }
 .history small, .history .muted { font-size: .78rem; }
