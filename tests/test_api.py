@@ -51,6 +51,13 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(code, 201, game)
         return "/api/games/" + game["id"], game
 
+    def assert_same_game(self, actual, expected):
+        """Compare everything exactly except the running clocks."""
+        self.assertEqual({**actual, "clock": None}, {**expected, "clock": None})
+        self.assertEqual(actual["clock"]["minutes"], expected["clock"]["minutes"])
+        for player, remaining in expected["clock"]["remaining_ms"].items():
+            self.assertAlmostEqual(actual["clock"]["remaining_ms"][player], remaining, delta=2000)
+
     def test_health_opponents_and_empty_game_list(self):
         code, health = self.get("/api/health")
         self.assertEqual(code, 200, health)
@@ -96,7 +103,7 @@ class ApiTests(unittest.TestCase):
                 self.assertEqual(code, 200)
                 self.assertEqual(preview, {"valid": True, "score": move["score"], "words": move["words"], "error": None,
                                            "bingo": len(move["placements"]) == 7})
-                self.assertEqual(self.get(path), (200, game))
+                self.assert_same_game(self.get(path)[1], game)
                 code, state = self.post(path + "/move", payload)
                 self.assertEqual(code, 200, state)
                 self.assertEqual(state["moves"][0]["score"], preview["score"])
@@ -106,8 +113,8 @@ class ApiTests(unittest.TestCase):
                 self.assertEqual(sum(state["unseen_tile_counts"].values()),
                                  state["bag_count"] + state["opponent_rack_count"])
                 recreated = PlayApp(db_path=self.db)
-                self.assertEqual(request(recreated, "GET", path),
-                                 (200, {key: val for key, val in state.items() if key != "moves"}))
+                self.assert_same_game(request(recreated, "GET", path)[1],
+                                      {key: val for key, val in state.items() if key != "moves"})
                 self.assertIn(game["id"], [entry["id"] for entry in self.get("/api/games")[1]["games"]])
 
     def test_exchange_and_resignation(self):
@@ -135,7 +142,7 @@ class ApiTests(unittest.TestCase):
             {"row": 7, "col": 7, "tile": "?"}
         ]})[0], 422)
         self.assertEqual(self.post(path + "/move", {"type": "exchange", "tiles": ""})[0], 422)
-        self.assertEqual(self.get(path), (200, game))
+        self.assert_same_game(self.get(path)[1], game)
         self.assertEqual(self.get("/api/games/" + "0" * 32)[0], 404)
         self.assertEqual(self.post("/api/games", {"opponent_id": "missing"})[0], 400)
         self.assertEqual(self.post("/api/games", {"opponent_id": "csc-fast", "seed": True})[0], 400)
@@ -149,10 +156,79 @@ class ApiTests(unittest.TestCase):
         path, game = self.new("test-engine")
         self.assertEqual(self.post(path + "/move", {"type": "pass"}),
                          (502, {"error": "Engine exited without a move"}))
-        self.assertEqual(self.get(path), (200, game))
+        self.assert_same_game(self.get(path)[1], game)
         code, info = self.get("/api/opponents")
         self.assertEqual(code, 200)
         self.assertIn({"id": "test-engine", "name": "Test engine", "available": True}, info["opponents"])
+
+    def timed(self, minutes=5, opponent="csc-fast", human_first=True):
+        code, game = self.post("/api/games", {"opponent_id": opponent, "human_goes_first": human_first, "seed": 24,
+                                              "time_limit_minutes": minutes})
+        self.assertEqual(code, 201, game)
+        return "/api/games/" + game["id"], game
+
+    def rewind(self, game, seconds):
+        saved = self.app.store.get(game["id"])
+        saved.game.clock["started"] -= seconds
+        self.assertTrue(self.app.store.save(saved))
+
+    def test_time_limit_choices(self):
+        for minutes in (5, 10, 15, 20, 25):
+            clock = self.timed(minutes)[1]["clock"]
+            self.assertEqual(clock["minutes"], minutes)
+            self.assertEqual(clock["remaining_ms"]["engine"], minutes * 60000)
+            self.assertAlmostEqual(clock["remaining_ms"]["human"], minutes * 60000, delta=1000)
+        self.assertEqual(self.new()[1]["clock"]["minutes"], 25)
+        for bad in (0, 7, 30, "5", 5.0, True, None):
+            self.assertEqual(self.post("/api/games", {"opponent_id": "csc-fast", "time_limit_minutes": bad})[0], 400)
+
+    def test_game_saved_before_timers_stays_playable(self):
+        path, game = self.new()
+        saved = self.app.store.get(game["id"])
+        del saved.game.clock
+        self.assertTrue(self.app.store.save(saved))
+        self.assertIsNone(self.get(path)[1]["clock"])
+        code, state = self.post(path + "/move", {"type": "pass"})
+        self.assertEqual((code, state["clock"]), (200, None), state)
+
+    def test_move_charges_both_clocks_and_survives_reload(self):
+        path, game = self.timed(opponent="csc-standard", human_first=False)
+        self.assertLess(game["clock"]["remaining_ms"]["engine"], 300000)
+        self.rewind(game, 60)
+        code, state = self.post(path + "/move", {"type": "pass"})
+        self.assertEqual(code, 200, state)
+        remaining = state["clock"]["remaining_ms"]
+        self.assertAlmostEqual(remaining["human"], 240000, delta=2000)
+        self.assertLess(remaining["engine"], game["clock"]["remaining_ms"]["engine"])
+        self.app = PlayApp(db_path=self.db)
+        self.assertAlmostEqual(self.get(path)[1]["clock"]["remaining_ms"]["human"], remaining["human"], delta=1000)
+
+    def test_expired_game_is_lost_and_rejects_moves(self):
+        path, game = self.timed()
+        self.rewind(game, 901)
+        state = self.get(path)[1]
+        self.assertEqual((state["status"], state["reason"], state["winner"]), ("finished", "time_forfeit", "engine"))
+        self.assertEqual(self.get("/api/games")[1]["games"][0]["status"], "finished")
+        self.assert_history_scores(state)
+        code, conflict = self.post(path + "/move", {"type": "pass"})
+        self.assertEqual((code, conflict["game"]), (409, state))
+
+    def test_slow_engine_forfeits_on_time(self):
+        path, game = self.timed()
+        saved = self.app.store.get(game["id"])
+        saved.game.clock["used"][1] = 899.999
+        self.assertTrue(self.app.store.save(saved))
+        code, state = self.post(path + "/move", {"type": "pass"})
+        self.assertEqual(code, 200, state)
+        self.assertEqual((state["reason"], state["winner"], len(state["moves"])), ("time_forfeit", "human", 1))
+        self.assert_history_scores(state)
+
+    def test_engine_failure_does_not_cost_the_human_time(self):
+        extra = {"test-engine": {"name": "Test engine", "command": ["/bin/sh", "-c", "sleep 1"]}}
+        self.app = PlayApp(db_path=self.db, extra_engines=json.dumps(extra))
+        path, game = self.timed(opponent="test-engine")
+        self.assertEqual(self.post(path + "/move", {"type": "pass"})[0], 502)
+        self.assertGreater(self.get(path)[1]["clock"]["remaining_ms"]["human"], 299300)
 
     def test_missing_runtime_reports_unavailable(self):
         self.app = PlayApp(runtime=self.root)
@@ -175,7 +251,7 @@ class ApiTests(unittest.TestCase):
         for action, body in (("move", move), ("resign", {"expected_turn": game["turn"]})):
             code, conflict = self.post(path + "/" + action, body)
             self.assertEqual(code, 409)
-            self.assertEqual(conflict["game"], latest)
+            self.assert_same_game(conflict["game"], latest)
         self.assertEqual(self.post(path + "/move", {"type": "pass", "expected_turn": True})[0], 400)
         self.assertEqual(self.post(path + "/resign", {"expected_turn": latest["turn"]})[0], 200)
         code, conflict = self.post(path + "/resign", {"expected_turn": latest["turn"]})

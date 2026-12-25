@@ -4,6 +4,7 @@ import mimetypes
 import os
 import re
 import secrets
+import time
 from collections import Counter
 from functools import lru_cache
 from http import HTTPStatus
@@ -11,7 +12,7 @@ from pathlib import Path
 from threading import BoundedSemaphore
 
 from .adapters import RUNTIME, EngineError, opponents
-from .referee import LETTERS, Game, IllegalMove, Move, Placement, load_words
+from .referee import LETTERS, TIME_LIMITS, Game, IllegalMove, Move, Placement, load_words
 from .store import REPO, open_store
 
 LOG = logging.getLogger(__name__)
@@ -97,6 +98,14 @@ def summary(saved):
     }
 
 
+def clock(game):
+    if not game.clock:
+        return None
+    now = time.time()
+    return {"minutes": game.clock["minutes"],
+            "remaining_ms": {game.player(i): round(game.remaining(i, now) * 1000) for i in (0, 1)}}
+
+
 def state(saved):
     game = saved.game
     unseen = Counter(game.unseen(game.human_seat))
@@ -110,6 +119,7 @@ def state(saved):
         "scoreless_turns": game.scoreless_turns, "history": game.history_entries(),
         "last_move": last["placements"] if last else [],
         "last_move_player": last["player"] if last else None,
+        "clock": clock(game),
     }
 
 
@@ -152,7 +162,12 @@ class PlayApp:
             self.engine_slots.release()
 
     def engine_turn(self, opponent_id, game, words):
+        if game.clock:
+            game.clock["started"] = time.time()
         move = self.engine_move(opponent_id, game)
+        game.stop_clock(time.time())
+        if game.status != "active":
+            return None
         try:
             return game.apply(move, words)
         except IllegalMove as exc:
@@ -170,16 +185,20 @@ class PlayApp:
         seed = data.get("seed", secrets.randbits(32))
         if type(seed) is not int or not 0 <= seed < 2**32:
             raise APIError(400, "Seed must be an integer from 0 to 4294967295")
+        minutes = data.get("time_limit_minutes", TIME_LIMITS[-1])
+        if type(minutes) is not int or minutes not in TIME_LIMITS:
+            raise APIError(400, "time_limit_minutes must be 5, 10, 15, 20, or 25")
         words = self.words()
         engine = self.opponents[opponent_id]
         if not engine.available:
             raise APIError(503, "The opponent engine is not available")
         game = Game(seed, goes_first)
+        game.start_clock(minutes, time.time())
         if not goes_first:
             self.engine_turn(opponent_id, game, words)
         return state(self.store.create(opponent_id, engine.name, game))
 
-    def action(self, saved, action, env):
+    def action(self, saved, action, env, now):
         game = saved.game
         if game.status != "active":
             raise APIError(409, "Game already ended", game=state(saved))
@@ -194,6 +213,7 @@ class PlayApp:
                 if turn != len(game.history) + 1:
                     raise APIError(409, "The turn changed; the latest game is shown", game=state(saved))
         if action == "resign":
+            game.stop_clock(now)
             game.resign()
             self.save(saved)
             return state(saved)
@@ -220,11 +240,25 @@ class PlayApp:
             except IllegalMove as exc:
                 raise APIError(502, "The engine proposed an illegal hint") from exc
             return {"hint": hint}
+        game.stop_clock(now)
         moves = [game.apply(human_move(data), words)]
         if game.status == "active":
-            moves.append(self.engine_turn(saved.opponent_id, game, words))
+            try:
+                reply = self.engine_turn(saved.opponent_id, game, words)
+            except APIError:
+                self.refund_clock(saved, now)
+                raise
+            if reply:
+                moves.append(reply)
         self.save(saved)
         return {**state(saved), "moves": moves}
+
+    def refund_clock(self, saved, since):
+        """Do not charge the human for an engine failure that undid their turn."""
+        original = self.store.get(saved.id) if saved.game.clock else None
+        if original and original.version == saved.version:
+            original.game.clock["started"] += max(0, time.time() - since)
+            self.store.save(original)
 
     def save(self, saved):
         if not self.store.save(saved):
@@ -250,9 +284,13 @@ class PlayApp:
                 "status": "ready" if ready else "unavailable",
                 "dictionary_ready": words_ready, "opponents": entries, "dictionary_error": dictionary_error,
             }
+        now = time.time()
         if path == "/api/games":
             if method == "GET":
-                return 200, {"games": [summary(saved) for saved in self.store.recent()]}
+                games = self.store.recent()
+                for saved in games:
+                    saved.game.check_clock(now)
+                return 200, {"games": [summary(saved) for saved in games]}
             if method == "POST":
                 return 201, self.create(request_data(env))
             raise APIError(405, "Method not allowed")
@@ -264,7 +302,8 @@ class PlayApp:
             saved = self.store.get(game_id)
             if saved is None:
                 raise APIError(404, "Game not found")
-            return 200, self.action(saved, action, env) if action else state(saved)
+            saved.game.check_clock(now)
+            return 200, self.action(saved, action, env, now) if action else state(saved)
         raise APIError(404, "Route not found")
 
     def __call__(self, env, start_response):

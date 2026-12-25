@@ -17,6 +17,8 @@ PREMIUMS = (
     "..D...d.d...D..", ".D...t...t...D.", "T..d...T...d..T",
 )
 EMPTY = ("." * SIZE,) * SIZE
+TIME_LIMITS = (5, 10, 15, 20, 25)
+OVERTIME_LIMIT = 10 * 60
 
 
 class IllegalMove(ValueError):
@@ -147,6 +149,8 @@ def score_placement(board, rack, placements, words):
 
 
 class Game:
+    clock = None
+
     def __init__(self, seed, human_goes_first):
         bag = list(TILES)
         random.Random(seed).shuffle(bag)
@@ -182,6 +186,49 @@ class Game:
     def unseen(self, seat):
         return "".join(sorted(self.bag + self.racks[1 - seat]))
 
+    def start_clock(self, minutes, now):
+        self.clock = {"minutes": minutes, "used": [0, 0], "started": now}
+
+    def remaining(self, seat, now):
+        """Seconds left on a player's clock, negative in overtime."""
+        used = self.clock["used"][seat]
+        if self.status == "active" and seat == self.seat:
+            used += max(0, now - self.clock["started"])
+        return self.clock["minutes"] * 60 - min(used, self.clock["minutes"] * 60 + OVERTIME_LIMIT)
+
+    def stop_clock(self, now):
+        """Charge the current player up to now, ending the game if they forfeit on time."""
+        if not self.clock or self.status != "active":
+            return
+        seat, remaining = self.seat, self.remaining(self.seat, now)
+        self.clock["used"][seat] = self.clock["minutes"] * 60 - remaining
+        self.clock["started"] = now
+        if remaining <= -OVERTIME_LIMIT:
+            self.forfeit(seat)
+
+    def check_clock(self, now):
+        if self.clock and self.status == "active" and self.remaining(self.seat, now) <= -OVERTIME_LIMIT:
+            self.stop_clock(now)
+
+    def forfeit(self, seat):
+        """WESPA 5.3.3: the forfeiter loses by at least 100 and neither score is negative."""
+        other = 1 - seat
+        lost = min(self.scores) - 100
+        lift = 100 if lost < 0 else 0
+        adjustments = [0, 0]
+        adjustments[seat] = lost + lift - self.scores[seat]
+        adjustments[other] = lift
+        self.status, self.reason, self.winner = "finished", "time_forfeit", self.player(other)
+        self.scores = [score + delta for score, delta in zip(self.scores, adjustments)]
+        self.history.extend(self.adjustment_entries(
+            {self.player(i): delta for i, delta in enumerate(adjustments) if delta}, len(self.history) + 1))
+
+    def overtime_penalties(self):
+        if not self.clock:
+            return [0, 0]
+        overtime = [max(0, int(used - self.clock["minutes"] * 60)) for used in self.clock["used"]]
+        return [-10 * -(-seconds // 60) for seconds in overtime]
+
     def preview(self, placements, words):
         return score_placement(self.board, self.racks[self.seat], placements, words)
 
@@ -192,9 +239,9 @@ class Game:
             raise IllegalMove("Exchange requires between one and seven rack tiles")
         return remove_tiles(self.racks[self.seat], tiles)
 
-    def adjustment_entries(self, adjustments, turn):
+    def adjustment_entries(self, adjustments, turn, reason=None):
         return [{"type": "adjustment", "player": player, "turn": turn, "score": delta,
-                 "reason": self.reason, "words": [], "placements": []}
+                 "reason": reason or self.reason, "words": [], "placements": []}
                 for player, delta in adjustments.items()]
 
     def resignation_entry(self, turn):
@@ -249,7 +296,8 @@ class Game:
             adjustments = [-points(rack) for rack in self.racks]
         if self.reason:
             self.status = "finished"
-            self.scores = [score + delta for score, delta in zip(self.scores, adjustments)]
+            penalties = self.overtime_penalties()
+            self.scores = [sum(parts) for parts in zip(self.scores, adjustments, penalties)]
             if self.scores[0] != self.scores[1]:
                 self.winner = self.player(int(self.scores[1] > self.scores[0]))
         record.update(score=score, words=formed, placements=cells)
@@ -257,6 +305,8 @@ class Game:
         if self.reason:
             self.history.extend(self.adjustment_entries(
                 {self.player(i): delta for i, delta in enumerate(adjustments)}, record["turn"]))
+            self.history.extend(self.adjustment_entries(
+                {self.player(i): delta for i, delta in enumerate(penalties) if delta}, record["turn"], "overtime"))
         return record
 
     def resign(self):
