@@ -148,26 +148,23 @@ class PlayApp:
         return [{"id": key, "name": engine.name, "available": words_ready and engine.available}
                 for key, engine in self.opponents.items()]
 
-    def engine_move(self, opponent_id, game, seconds=None):
+    def engine_move(self, opponent_id, game):
         engine = self.opponents.get(opponent_id)
         if not engine or not engine.available:
             raise APIError(503, "The opponent engine is not available")
         if not self.engine_slots.acquire(blocking=False):
             raise APIError(503, "The engines are busy; try again")
         try:
-            return engine.move(game.board, game.racks[game.seat], len(game.bag), game.unseen(game.seat),
-                               seconds)
+            return engine.move(game.board, game.racks[game.seat], len(game.bag), game.unseen(game.seat))
         except EngineError as exc:
             raise APIError(502, str(exc)) from exc
         finally:
             self.engine_slots.release()
 
     def engine_turn(self, opponent_id, game, words):
-        seconds = None
         if game.clock:
-            started = game.clock["started"] = time.time()
-            seconds = game.engine_seconds(started)
-        move = self.engine_move(opponent_id, game, seconds)
+            game.clock["started"] = time.time()
+        move = self.engine_move(opponent_id, game)
         game.stop_clock(time.time())
         if game.status != "active":
             return None

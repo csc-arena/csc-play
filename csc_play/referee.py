@@ -19,7 +19,6 @@ PREMIUMS = (
 EMPTY = ("." * SIZE,) * SIZE
 TIME_LIMITS = (5, 10, 15, 20, 25)
 OVERTIME_LIMIT = 10 * 60
-MAX_ENGINE_SECONDS = 30
 
 
 class IllegalMove(ValueError):
@@ -229,11 +228,6 @@ class Game:
             return [0, 0]
         overtime = [max(0, int(used - self.clock["minutes"] * 60)) for used in self.clock["used"]]
         return [-10 * -(-seconds // 60) for seconds in overtime]
-
-    def engine_seconds(self, now):
-        """Spread the engine's remaining time over the turns it is likely to have left."""
-        turns = (len(self.bag) + sum(map(len, self.racks))) / 9 + 2
-        return min(MAX_ENGINE_SECONDS, max(0, self.remaining(self.seat, now)) / turns)
 
     def preview(self, placements, words):
         return score_placement(self.board, self.racks[self.seat], placements, words)

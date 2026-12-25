@@ -106,12 +106,13 @@ per-user isolation; only expose it to audiences that can share the same games.
 
 ## Game timer
 
-`time_limit_minutes` gives each player their own clock. Only the player to move
-loses time, and the human clock keeps running while the page is closed. State
-includes `clock` (`null` for games created before timers) with `minutes` and `remaining_ms` for
-`human` and `engine`; negative values are overtime. WESPA rules apply: 10 points
-per minute or part minute of overtime, deducted when the game ends, and a loss at
-10 minutes over. An engine failure does not cost the human any time.
+`time_limit_minutes` is each player's total for all their moves; there is no
+limit on a single move. Only the player to move loses time, and the human clock
+keeps running while the page is closed. State includes `clock` (`null` for games
+created before timers) with `minutes` and `remaining_ms` for `human` and
+`engine`; negative values are overtime. WESPA rules apply: 10 points per minute
+or part minute of overtime, deducted when the game ends, and a loss at 10
+minutes over. An engine failure does not cost the human any time.
 
 ## Add an opponent
 
@@ -124,9 +125,7 @@ rows on stdin. It writes one flushed line to stdout:
 for exchange, or `P` with a dash for pass. Lowercase letters are assigned
 blanks and dots are play-through markers in a placement. The optional engine
 score is ignored; CSC Play independently validates and scores the move.
-In timed games the engine's response time is charged to its clock. CSC Standard
-and CSC Deep receive a per-move budget in seconds as a third `csc-engine`
-argument; extra engines are not told about the clock.
+In timed games the engine's response time is charged to its clock.
 
 ## Verify
 

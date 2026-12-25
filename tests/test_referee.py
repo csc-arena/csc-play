@@ -45,12 +45,6 @@ class ClockTests(unittest.TestCase):
                 self.assertEqual(sum(entry["score"] for entry in game.history), sum(final) - sum(scores))
                 self.assertEqual(game.remaining(0, 9000), -600)
 
-    def test_engine_budget_shrinks_with_the_clock(self):
-        game = self.game()
-        self.assertLess(game.engine_seconds(1000) * 12, 300)
-        self.assertEqual(game.engine_seconds(1301), 0)
-        self.assertEqual(self.game(minutes=25).engine_seconds(1000), 30)
-
 
 class RefereeTests(unittest.TestCase):
     def test_initial_tiles_and_seed(self):

@@ -53,21 +53,17 @@ class LineEngine:
     name: str
     command: tuple[str, ...]
     timeout: float = 90
-    takes_seconds: bool = False
 
     @property
     def available(self):
         binary = self.command[0]
         return Path(binary).is_file() and os.access(binary, os.X_OK)
 
-    def move(self, board, rack, bag_count, unseen, seconds=None):
-        command = self.command
-        if self.takes_seconds and seconds is not None:
-            command += (f"{seconds:.3f}",)
+    def move(self, board, rack, bag_count, unseen):
         request = f"{bag_count} {rack or '-'} {unseen or '-'}\n" + "\n".join(board) + "\n"
         try:
             with subprocess.Popen(
-                command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, cwd="/", env={"PATH": os.defpath, "LANG": "C"},
                 start_new_session=True,
             ) as process:
@@ -111,8 +107,8 @@ def opponents(runtime, word_list, extra_json):
     entries = {
         "csc-baseline": LineEngine("CSC Baseline", (str(runtime / "bin/greedy-engine"), word_list)),
         "csc-fast": LineEngine("CSC Fast", (engine, word_list, "0")),
-        "csc-standard": LineEngine("CSC Standard", (engine, word_list, "8"), takes_seconds=True),
-        "csc-deep": LineEngine("CSC Deep", (engine, word_list, "20"), takes_seconds=True),
+        "csc-standard": LineEngine("CSC Standard", (engine, word_list, "8")),
+        "csc-deep": LineEngine("CSC Deep", (engine, word_list, "20")),
     }
     if extra_json is None:
         return entries
