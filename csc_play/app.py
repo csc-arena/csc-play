@@ -11,7 +11,7 @@ from http import HTTPStatus
 from pathlib import Path
 from threading import BoundedSemaphore
 
-from .adapters import RUNTIME, EngineError, opponents
+from .adapters import DEFAULT_AKURU_MAX_MOVE_MS, RUNTIME, EngineError, opponents
 from .referee import LETTERS, TIME_LIMITS, Game, IllegalMove, Move, Placement, load_words
 from .store import REPO, open_store
 
@@ -125,15 +125,21 @@ def state(saved):
 
 class PlayApp:
     def __init__(self, *, runtime=RUNTIME, db_path=None, database_url=None, word_list=None,
-                 extra_engines=None, max_engine_slots=2):
+                 extra_engines=None, max_engine_slots=2, akuru_data=None, akuru_dawg=None,
+                 akuru_gaddag=None, akuru_max_move_ms=DEFAULT_AKURU_MAX_MOVE_MS):
         runtime = Path(runtime).resolve()
         word_list = Path(word_list or runtime / "csw24.txt").resolve()
         if runtime.is_relative_to(REPO) or word_list.is_relative_to(REPO):
             raise ValueError("Runtime assets must be outside the repository")
         self.store = open_store(db_path or runtime / "csc-play.db", database_url=database_url)
         self.word_list = word_list
-        self.opponents = opponents(runtime, word_list, extra_engines)
-        self.engine_slots = BoundedSemaphore(max(1, int(max_engine_slots)))
+        slots = max(1, int(max_engine_slots))
+        self.opponents = opponents(
+            runtime, word_list, extra_engines,
+            akuru_data=akuru_data, akuru_dawg=akuru_dawg, akuru_gaddag=akuru_gaddag,
+            akuru_max_move_ms=akuru_max_move_ms, akuru_max_workers=slots,
+        )
+        self.engine_slots = BoundedSemaphore(slots)
 
     def words(self):
         if not self.word_list.is_file():
@@ -155,7 +161,12 @@ class PlayApp:
         if not self.engine_slots.acquire(blocking=False):
             raise APIError(503, "The engines are busy; try again")
         try:
-            return engine.move(game.board, game.racks[game.seat], len(game.bag), game.unseen(game.seat))
+            return engine.move(
+                game.board, game.racks[game.seat], len(game.bag), game.unseen(game.seat),
+                seed=game.seed, turn=len(game.history), seat=game.seat,
+                own_score=game.scores[game.seat], opp_score=game.scores[1 - game.seat],
+                scoreless_turns=game.scoreless_turns,
+            )
         except EngineError as exc:
             raise APIError(502, str(exc)) from exc
         finally:
@@ -345,6 +356,10 @@ def from_env():
         word_list=os.environ.get("CSC_PLAY_WORD_LIST"),
         extra_engines=os.environ.get("CSC_EXTRA_ENGINES_JSON"),
         max_engine_slots=int(os.environ.get("CSC_PLAY_MAX_ENGINE_SLOTS", "2")),
+        akuru_data=os.environ.get("CSC_PLAY_AKURU_DATA_DIR"),
+        akuru_dawg=os.environ.get("CSC_PLAY_AKURU_DAWG"),
+        akuru_gaddag=os.environ.get("CSC_PLAY_AKURU_GADDAG"),
+        akuru_max_move_ms=int(os.environ.get("CSC_PLAY_AKURU_MAX_MOVE_MS", str(DEFAULT_AKURU_MAX_MOVE_MS))),
     )
 
 
